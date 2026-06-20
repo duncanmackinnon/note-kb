@@ -1,0 +1,372 @@
+{
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\app\\api\\v1\\courses\\[courseId]\\graph\\route.ts": {
+    "mtime": 1781836436.24816,
+    "ast_hash": "98cf4b062f4d0dcf6bc08b49845826d8",
+    "semantic_hash": "98cf4b062f4d0dcf6bc08b49845826d8"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\app\\api\\v1\\lectures\\[lectureId]\\bundle\\route.ts": {
+    "mtime": 1781837733.8816137,
+    "ast_hash": "7a08271ace33be229f04672d589bb642",
+    "semantic_hash": "7a08271ace33be229f04672d589bb642"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\app\\api\\v1\\lectures\\[lectureId]\\clips\\route.ts": {
+    "mtime": 1781836436.2341604,
+    "ast_hash": "8bb731afa243a5c2a5ca77bc37d3104f",
+    "semantic_hash": "8bb731afa243a5c2a5ca77bc37d3104f"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\app\\api\\v1\\lectures\\[lectureId]\\notes\\route.ts": {
+    "mtime": 1781836436.2321599,
+    "ast_hash": "3a215e02a7d7f42e54960a5fb243d495",
+    "semantic_hash": "3a215e02a7d7f42e54960a5fb243d495"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\app\\api\\v1\\lectures\\[lectureId]\\process\\route.ts": {
+    "mtime": 1781837706.3612444,
+    "ast_hash": "d015149e9c43185714957d3938a9c51d",
+    "semantic_hash": "d015149e9c43185714957d3938a9c51d"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\app\\api\\v1\\lectures\\[lectureId]\\regenerate\\route.ts": {
+    "mtime": 1781837706.3652458,
+    "ast_hash": "c4cb714ea0a3e9510c3c533dff248752",
+    "semantic_hash": "c4cb714ea0a3e9510c3c533dff248752"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\app\\api\\v1\\lectures\\[lectureId]\\status\\route.ts": {
+    "mtime": 1781837706.3602543,
+    "ast_hash": "f62ffdb6cfa5d7847638ab3f2af7df08",
+    "semantic_hash": "f62ffdb6cfa5d7847638ab3f2af7df08"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\app\\api\\v1\\lectures\\[lectureId]\\timeline\\route.ts": {
+    "mtime": 1781837706.3622472,
+    "ast_hash": "0eae6a5ed106549b0db1a5dc2caa9b18",
+    "semantic_hash": "0eae6a5ed106549b0db1a5dc2caa9b18"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\app\\api\\v1\\lectures\\[lectureId]\\transcript\\route.ts": {
+    "mtime": 1781836436.229162,
+    "ast_hash": "8cbd824d821ee057952296fd5c17b126",
+    "semantic_hash": "8cbd824d821ee057952296fd5c17b126"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\app\\api\\v1\\lectures\\[lectureId]\\uploads\\route.ts": {
+    "mtime": 1781836436.2411613,
+    "ast_hash": "0b032240396d3a826a437bc13393f515",
+    "semantic_hash": "0b032240396d3a826a437bc13393f515"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\app\\api\\v1\\lectures\\route.ts": {
+    "mtime": 1781836436.2221618,
+    "ast_hash": "f3a109da34a04590f47703211645f3e4",
+    "semantic_hash": "f3a109da34a04590f47703211645f3e4"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\app\\api\\v1\\query\\route.ts": {
+    "mtime": 1781836436.2441595,
+    "ast_hash": "c1fef73ffb4ba12f4f19255730e55195",
+    "semantic_hash": "c1fef73ffb4ba12f4f19255730e55195"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\app\\api\\v1\\study\\today\\route.ts": {
+    "mtime": 1781836436.2511606,
+    "ast_hash": "adecd9b4a762e3026fd9e0e81dc1fa80",
+    "semantic_hash": "adecd9b4a762e3026fd9e0e81dc1fa80"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\app\\layout.tsx": {
+    "mtime": 1781836436.2066445,
+    "ast_hash": "ac7edd6117d56c742e77d773d75504bc",
+    "semantic_hash": "ac7edd6117d56c742e77d773d75504bc"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\app\\page.tsx": {
+    "mtime": 1781836436.2086446,
+    "ast_hash": "0f14c13f13c69e2fde7e6bfa2328be1b",
+    "semantic_hash": "0f14c13f13c69e2fde7e6bfa2328be1b"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\components\\lecture-workspace.tsx": {
+    "mtime": 1781837647.0870206,
+    "ast_hash": "4b8a9a94fd43a1b89f5936b9087ecc94",
+    "semantic_hash": "4b8a9a94fd43a1b89f5936b9087ecc94"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\eslint.config.mjs": {
+    "mtime": 1781836436.2046375,
+    "ast_hash": "fbeb64f2793395fbeaed9a375884a8b9",
+    "semantic_hash": "fbeb64f2793395fbeaed9a375884a8b9"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\lib\\demo-data.ts": {
+    "mtime": 1781836436.2106457,
+    "ast_hash": "30af1b92feb07259bfde0bb33eb0c067",
+    "semantic_hash": "30af1b92feb07259bfde0bb33eb0c067"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\lib\\local-media.ts": {
+    "mtime": 1781837647.0850213,
+    "ast_hash": "0bda10406a0c44b81cffc2d8ab395e22",
+    "semantic_hash": "0bda10406a0c44b81cffc2d8ab395e22"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\lib\\repository.test.ts": {
+    "mtime": 1781837332.6242318,
+    "ast_hash": "fc30aad8126a2909976487506586e69d",
+    "semantic_hash": "fc30aad8126a2909976487506586e69d"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\lib\\repository.ts": {
+    "mtime": 1781836436.2126465,
+    "ast_hash": "fb8996c6aaad7259bea9968dc230417e",
+    "semantic_hash": "fb8996c6aaad7259bea9968dc230417e"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\next-env.d.ts": {
+    "mtime": 1781837273.1106586,
+    "ast_hash": "2a74d3909800ca5467fa83b0ab4a4890",
+    "semantic_hash": "2a74d3909800ca5467fa83b0ab4a4890"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\next.config.ts": {
+    "mtime": 1781837313.5733364,
+    "ast_hash": "f03e82e64b0d645276ff15d09323f50a",
+    "semantic_hash": "f03e82e64b0d645276ff15d09323f50a"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\package.json": {
+    "mtime": 1781837790.144603,
+    "ast_hash": "265ebf48be8978ac9957e0737a5ec90b",
+    "semantic_hash": "265ebf48be8978ac9957e0737a5ec90b"
+  },
+  "C:\\Users\\dunca\\note-kb\\apps\\web\\tsconfig.json": {
+    "mtime": 1781836436.2026365,
+    "ast_hash": "d1a8128c2e1b352d1bdc5cb6e131d03c",
+    "semantic_hash": "d1a8128c2e1b352d1bdc5cb6e131d03c"
+  },
+  "C:\\Users\\dunca\\note-kb\\package.json": {
+    "mtime": 1781838628.750207,
+    "ast_hash": "809340ebcec2b060c5ca73239bce989e",
+    "semantic_hash": "809340ebcec2b060c5ca73239bce989e"
+  },
+  "C:\\Users\\dunca\\note-kb\\packages\\contracts\\package.json": {
+    "mtime": 1781837232.6340923,
+    "ast_hash": "7e5be910471bd508b9c286c56976cc9b",
+    "semantic_hash": "7e5be910471bd508b9c286c56976cc9b"
+  },
+  "C:\\Users\\dunca\\note-kb\\packages\\contracts\\src\\index.ts": {
+    "mtime": 1781836070.1043258,
+    "ast_hash": "45bf1275e145244befbec7397167e844",
+    "semantic_hash": "45bf1275e145244befbec7397167e844"
+  },
+  "C:\\Users\\dunca\\note-kb\\packages\\contracts\\tsconfig.json": {
+    "mtime": 1781836070.1023247,
+    "ast_hash": "c22ab7d26d7e1eb3818cef99711f7a45",
+    "semantic_hash": "c22ab7d26d7e1eb3818cef99711f7a45"
+  },
+  "C:\\Users\\dunca\\note-kb\\packages\\note-schema\\package.json": {
+    "mtime": 1781837232.6350925,
+    "ast_hash": "4b92d7ce7baf499b30f38d21449cfac5",
+    "semantic_hash": "4b92d7ce7baf499b30f38d21449cfac5"
+  },
+  "C:\\Users\\dunca\\note-kb\\packages\\note-schema\\src\\index.test.ts": {
+    "mtime": 1781836070.1163237,
+    "ast_hash": "c64bd4c9719516d34e9674806885b4a0",
+    "semantic_hash": "c64bd4c9719516d34e9674806885b4a0"
+  },
+  "C:\\Users\\dunca\\note-kb\\packages\\note-schema\\src\\index.ts": {
+    "mtime": 1781836070.113326,
+    "ast_hash": "9d1ddcf0b7bf64a30d0e8aebfb0dafa5",
+    "semantic_hash": "9d1ddcf0b7bf64a30d0e8aebfb0dafa5"
+  },
+  "C:\\Users\\dunca\\note-kb\\packages\\note-schema\\tsconfig.json": {
+    "mtime": 1781836070.110324,
+    "ast_hash": "c22ab7d26d7e1eb3818cef99711f7a45",
+    "semantic_hash": "c22ab7d26d7e1eb3818cef99711f7a45"
+  },
+  "C:\\Users\\dunca\\note-kb\\scripts\\doctor.ps1": {
+    "mtime": 1781838628.7547212,
+    "ast_hash": "acb3b5fd1e6b9ef13c0418746f433438",
+    "semantic_hash": "acb3b5fd1e6b9ef13c0418746f433438"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\src\\note_kb_worker\\__init__.py": {
+    "mtime": 1781836986.9237797,
+    "ast_hash": "9eeab2c521bab36a6c68f69f56639dd7",
+    "semantic_hash": "9eeab2c521bab36a6c68f69f56639dd7"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\src\\note_kb_worker\\cli.py": {
+    "mtime": 1781838978.9447136,
+    "ast_hash": "04e7173afb35284bb52b9b1a021ef02b",
+    "semantic_hash": "04e7173afb35284bb52b9b1a021ef02b"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\src\\note_kb_worker\\cloud_app.py": {
+    "mtime": 1781838628.751712,
+    "ast_hash": "16d305b3c049e7ad3e631e472b9c554c",
+    "semantic_hash": "16d305b3c049e7ad3e631e472b9c554c"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\src\\note_kb_worker\\domain.py": {
+    "mtime": 1781836986.9262464,
+    "ast_hash": "c25583266972f3ca29a4cd9923c24c87",
+    "semantic_hash": "c25583266972f3ca29a4cd9923c24c87"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\src\\note_kb_worker\\intelligence.py": {
+    "mtime": 1781837078.6093867,
+    "ast_hash": "4a8787f138c4f38ae6cc47c3104ea9b7",
+    "semantic_hash": "4a8787f138c4f38ae6cc47c3104ea9b7"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\src\\note_kb_worker\\media.py": {
+    "mtime": 1781837442.3894334,
+    "ast_hash": "9c038defa19372fc4176590ad033e322",
+    "semantic_hash": "9c038defa19372fc4176590ad033e322"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\src\\note_kb_worker\\pipeline.py": {
+    "mtime": 1781837078.6114268,
+    "ast_hash": "33248728e8122650ecf51ebf2909a081",
+    "semantic_hash": "33248728e8122650ecf51ebf2909a081"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\src\\note_kb_worker\\providers\\__init__.py": {
+    "mtime": 1781836986.929771,
+    "ast_hash": "1ec902e14d86c8c621c5b04242f0a9f5",
+    "semantic_hash": "1ec902e14d86c8c621c5b04242f0a9f5"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\src\\note_kb_worker\\providers\\base.py": {
+    "mtime": 1781836986.9311893,
+    "ast_hash": "4e8fb68cd8217f9b401e2cae6c73a7b1",
+    "semantic_hash": "4e8fb68cd8217f9b401e2cae6c73a7b1"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\src\\note_kb_worker\\providers\\demo.py": {
+    "mtime": 1781836986.9321897,
+    "ast_hash": "c8e97597bf3b7c2d5e8ed808d1df11a3",
+    "semantic_hash": "c8e97597bf3b7c2d5e8ed808d1df11a3"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\src\\note_kb_worker\\queue_worker.py": {
+    "mtime": 1781838978.945735,
+    "ast_hash": "6f2fddbd63518432baf2dda385d45688",
+    "semantic_hash": "6f2fddbd63518432baf2dda385d45688"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\src\\note_kb_worker\\routing.py": {
+    "mtime": 1781836986.9331884,
+    "ast_hash": "88a2fa284af8a9e9abd90cab1c464874",
+    "semantic_hash": "88a2fa284af8a9e9abd90cab1c464874"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\src\\note_kb_worker\\settings.py": {
+    "mtime": 1781836986.9250016,
+    "ast_hash": "169da88889bd3485668eb551c9afcb1a",
+    "semantic_hash": "169da88889bd3485668eb551c9afcb1a"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\src\\note_kb_worker\\temporal_worker.py": {
+    "mtime": 1781837092.56351,
+    "ast_hash": "22617edd6da8af785a4f4d09ef2516eb",
+    "semantic_hash": "22617edd6da8af785a4f4d09ef2516eb"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\tests\\test_intelligence.py": {
+    "mtime": 1781836986.9381878,
+    "ast_hash": "d0bbe4c6a76d3f666388d45cceb09abf",
+    "semantic_hash": "d0bbe4c6a76d3f666388d45cceb09abf"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\worker\\tests\\test_routing.py": {
+    "mtime": 1781836986.9381878,
+    "ast_hash": "92ccd22fdebe77bbd26bf5fc8afb12d3",
+    "semantic_hash": "92ccd22fdebe77bbd26bf5fc8afb12d3"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\workflow\\package.json": {
+    "mtime": 1781837232.6360934,
+    "ast_hash": "1c0f839d05072fb9f15f2c945e183afd",
+    "semantic_hash": "1c0f839d05072fb9f15f2c945e183afd"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\workflow\\src\\index.test.ts": {
+    "mtime": 1781836070.1323264,
+    "ast_hash": "482c98f04c42727262d791e0904fa5ea",
+    "semantic_hash": "482c98f04c42727262d791e0904fa5ea"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\workflow\\src\\index.ts": {
+    "mtime": 1781836070.1303227,
+    "ast_hash": "f3d96ed850aef4e17bd202ab9655d1fa",
+    "semantic_hash": "f3d96ed850aef4e17bd202ab9655d1fa"
+  },
+  "C:\\Users\\dunca\\note-kb\\services\\workflow\\tsconfig.json": {
+    "mtime": 1781836070.1283252,
+    "ast_hash": "c22ab7d26d7e1eb3818cef99711f7a45",
+    "semantic_hash": "c22ab7d26d7e1eb3818cef99711f7a45"
+  },
+  "C:\\Users\\dunca\\note-kb\\supabase\\migrations\\202606190001_initial_schema.sql": {
+    "mtime": 1781836233.435011,
+    "ast_hash": "8648604d69c754203c70dc797c7b7583",
+    "semantic_hash": "8648604d69c754203c70dc797c7b7583"
+  },
+  "C:\\Users\\dunca\\note-kb\\supabase\\migrations\\202606190002_cleanup_functions.sql": {
+    "mtime": 1781836233.4360132,
+    "ast_hash": "96f6837b9d84f3460100d528d74e9418",
+    "semantic_hash": "96f6837b9d84f3460100d528d74e9418"
+  },
+  "C:\\Users\\dunca\\note-kb\\supabase\\migrations\\202606190003_rls_hardening.sql": {
+    "mtime": 1781838698.8098097,
+    "ast_hash": "55bb436b59f44fa9c4bd2efae71b6434",
+    "semantic_hash": "55bb436b59f44fa9c4bd2efae71b6434"
+  },
+  "C:\\Users\\dunca\\note-kb\\supabase\\migrations\\202606190004_processing_queue.sql": {
+    "mtime": 1781838978.943699,
+    "ast_hash": "5c67ad37b5546d567be665b0e86cfe4f",
+    "semantic_hash": "5c67ad37b5546d567be665b0e86cfe4f"
+  },
+  "C:\\Users\\dunca\\note-kb\\supabase\\seed.sql": {
+    "mtime": 1781836233.4370077,
+    "ast_hash": "91f60001a9d948657dcea256c1d31efa",
+    "semantic_hash": "91f60001a9d948657dcea256c1d31efa"
+  },
+  "C:\\Users\\dunca\\note-kb\\supabase\\tests\\database\\rls.test.sql": {
+    "mtime": 1781838739.241375,
+    "ast_hash": "fa1df3d88bd0dc0a7b04f07661501569",
+    "semantic_hash": "fa1df3d88bd0dc0a7b04f07661501569"
+  },
+  "C:\\Users\\dunca\\note-kb\\tsconfig.base.json": {
+    "mtime": 1781836070.082324,
+    "ast_hash": "033951fd88e4454b37e82777088d0b7c",
+    "semantic_hash": "033951fd88e4454b37e82777088d0b7c"
+  },
+  "C:\\Users\\dunca\\note-kb\\turbo.json": {
+    "mtime": 1781836070.081324,
+    "ast_hash": "ef876d0bc4e67999c3ed7dc5cc743c63",
+    "semantic_hash": "ef876d0bc4e67999c3ed7dc5cc743c63"
+  },
+  "C:\\Users\\dunca\\note-kb\\vercel.json": {
+    "mtime": 1781838864.5964642,
+    "ast_hash": "9c2d4d2e7b17360308fd73bfe69ecec0",
+    "semantic_hash": "9c2d4d2e7b17360308fd73bfe69ecec0"
+  },
+  "C:\\Users\\dunca\\note-kb\\.github\\dependabot.yml": {
+    "mtime": 1781837553.9073923,
+    "ast_hash": "71b7a74ce40e3464baab9c688d944984",
+    "semantic_hash": "71b7a74ce40e3464baab9c688d944984"
+  },
+  "C:\\Users\\dunca\\note-kb\\.github\\pull_request_template.md": {
+    "mtime": 1781837553.908434,
+    "ast_hash": "ea8afdc98e2252a88b8c9dafbc66f483",
+    "semantic_hash": "ea8afdc98e2252a88b8c9dafbc66f483"
+  },
+  "C:\\Users\\dunca\\note-kb\\.github\\workflows\\ci.yml": {
+    "mtime": 1781838890.102525,
+    "ast_hash": "3ffe8e4eb10dea482e989038b7817200",
+    "semantic_hash": "3ffe8e4eb10dea482e989038b7817200"
+  },
+  "C:\\Users\\dunca\\note-kb\\README.md": {
+    "mtime": 1781838890.1046176,
+    "ast_hash": "035288e612d2459a93cd7a337dc25860",
+    "semantic_hash": "035288e612d2459a93cd7a337dc25860"
+  },
+  "C:\\Users\\dunca\\note-kb\\docs\\architecture.md": {
+    "mtime": 1781838765.7524402,
+    "ast_hash": "5fb1a58656f22a3919bf125fa782831c",
+    "semantic_hash": "5fb1a58656f22a3919bf125fa782831c"
+  },
+  "C:\\Users\\dunca\\note-kb\\docs\\evaluation.md": {
+    "mtime": 1781837553.8926501,
+    "ast_hash": "c8f749370af7869196c80a6a93090741",
+    "semantic_hash": "c8f749370af7869196c80a6a93090741"
+  },
+  "C:\\Users\\dunca\\note-kb\\docs\\implementation-status.md": {
+    "mtime": 1781838765.7559466,
+    "ast_hash": "1bd025daacd63dc41fb24571a308e490",
+    "semantic_hash": "1bd025daacd63dc41fb24571a308e490"
+  },
+  "C:\\Users\\dunca\\note-kb\\docs\\setup-status.md": {
+    "mtime": 1781838890.1036165,
+    "ast_hash": "351eec402978d1a659d77a8d8157e62e",
+    "semantic_hash": "351eec402978d1a659d77a8d8157e62e"
+  },
+  "C:\\Users\\dunca\\note-kb\\docs\\setup.md": {
+    "mtime": 1781838765.7534437,
+    "ast_hash": "a61023a3959ece4d08c58b1d2276c17d",
+    "semantic_hash": "a61023a3959ece4d08c58b1d2276c17d"
+  },
+  "C:\\Users\\dunca\\note-kb\\evals\\README.md": {
+    "mtime": 1781837553.9134336,
+    "ast_hash": "3b3b88e6959807e8165cd3d77ccec753",
+    "semantic_hash": "3b3b88e6959807e8165cd3d77ccec753"
+  },
+  "C:\\Users\\dunca\\note-kb\\pnpm-workspace.yaml": {
+    "mtime": 1781836070.0803225,
+    "ast_hash": "5b0d7c07c1b299bceae72bf947e7b60a",
+    "semantic_hash": "5b0d7c07c1b299bceae72bf947e7b60a"
+  }
+}
