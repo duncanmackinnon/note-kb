@@ -1,6 +1,6 @@
 # Setup status
 
-Last verified: June 19, 2026.
+Last verified: June 21, 2026.
 
 ## Supabase development project
 
@@ -9,9 +9,10 @@ Completed and verified:
 - Hosted project `lattice-dev` exists in `ca-central-1`.
 - Supabase CLI 2.107.0 is pinned in the repository, authenticated, and linked
   to project `fszoesmasryrwqrpevgz`.
-- All five repository migrations are applied remotely:
+- All six repository migrations are applied remotely:
   initial schema, cleanup functions, RLS hardening, processing queue, and the
-  read-only `todos` integration check.
+  read-only `todos` integration check, plus the Voyage 1024-dimensional vector
+  migration.
 - `pgcrypto`, `vector`, `pg_trgm`, and `pgmq` are declared by the applied
   schema.
 - The private Storage buckets exist:
@@ -55,44 +56,70 @@ Verified:
   automatic branch deletion, protected `main`, and required `typescript` and
   `worker` checks.
 
-Not currently available on `PATH`:
+Additional local state:
 
-- Python 3.12; only Python 3.10 is installed.
-- `uv`.
-- Docker Desktop.
+- Python 3.12.13 is managed by `uv` in `services/worker/.venv`.
+- `uv` 0.11.21 is installed; a shell opened before installation may need to be
+  restarted before `uv` resolves directly from `PATH`.
+- Docker Desktop is not installed.
+- FFmpeg 8.1.1 is installed through WinGet. Media inspection, normalization,
+  and local clip generation pass.
 
-Python 3.12 and `uv` are required for local worker development. Docker remains
-optional for the application runtime but is required to run the local Supabase
-stack and pgTAP RLS suite.
+Docker remains optional for the application runtime but is required to run the
+local Supabase stack and pgTAP RLS suite.
 
-## Remaining user or product decisions
+## Remaining external setup
 
-- Add GitHub as a Vercel account login connection. The CLI cannot connect the
-  repository until this account-level Dashboard step is completed.
-- Choose the deployed development URL, then replace the localhost-only Supabase
-  Auth site URL and add its callback URLs.
-- Implement the visible authentication flow: sign-up, confirmation callback,
-  login, logout, password recovery, and protected routes.
-- Create the first test user after the authentication UI exists.
-- Confirm no external system uses legacy Supabase JWT API keys, then deactivate
-  legacy `anon` and `service_role` keys in **Settings → API Keys**. The app
-  already uses the new publishable-key format.
-- Configure worker-only secrets (`SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL`)
-  in the eventual worker host. They must not be exposed through
-  `NEXT_PUBLIC_*` variables.
-- Create Temporal Cloud and Modal workspaces and credentials. Follow the
-  [Temporal Cloud setup guide](./temporal-setup.md) for the Namespace, Service
-  Account, Worker, smoke-test, and deployment procedure.
-- Select the long-running worker container host.
-- Select production model providers after representative evaluation fixtures
-  exist.
+The complete ordered checklist is maintained in
+[External accounts and credentials setup](./setup.md).
+
+The primary remaining actions are:
+
+- Connect GitHub to the existing Vercel project.
+- Confirm the existing Temporal Cloud key belongs to a Namespace Write Service
+  Account.
+- When the Worker deployment files are ready, create the Railway project.
+- When backend persistence requires it, create the Supabase Worker secret key.
+- Soniox is funded and passed a live upload, diarization, transcription, and
+  transcript cleanup run.
+- Add OpenAI API project credits or increase its usage limit. The repository
+  key authenticates and can list the configured model, but generation returns
+  HTTP 429 for exhausted quota. The stale Windows user-level key that caused
+  HTTP 401 has been removed.
+- Voyage is configured and its live `voyage-4` embedding probe returned a
+  1024-dimensional vector.
+- Modal, Sentry, and Hugging Face remain optional for the current local path.
+  Hugging Face is needed only to download gated pyannote pretrained weights;
+  it is not needed when Soniox supplies speaker diarization.
+- Configure a verified email domain and Resend SMTP after the Auth UI exists
+  and before external Auth testing.
+- Create Sentry projects when SDK integration begins or before external
+  testing, with strict PII controls.
 
 ## Current application mode
 
-The Supabase integration is live, but the main lecture workspace still runs
-with `DEMO_MODE=true`. The connected `todos` route is an infrastructure smoke
-test; application repositories have not yet been switched from deterministic
-demo data to authenticated Supabase data.
+The local Next.js app now runs with `DEMO_MODE=false`. A development-only login
+creates a real Supabase Auth session and bootstraps an isolated workspace and
+course. The live dashboard creates lectures, uploads source media to private
+Supabase Storage, enqueues processing, displays stage status/errors, and reads
+persisted transcript previews through RLS.
+
+The original evidence-rich lecture workspace remains the demo/sample renderer.
+Connecting live generated notes, concepts, clips, and study artifacts to that
+full renderer is still pending.
+
+The Worker now has real Soniox, OpenAI Responses API, and Voyage adapters.
+All 15 local processing stages are implemented and persist inspectable
+artifacts. A complete offline smoke test passed media normalization,
+transcription, diarization, professor inference, turn classification,
+correction, embeddings, notes, study materials, clip generation, publication,
+and cleanup scheduling. The remaining provider blocker is OpenAI API quota.
+
+The June 21 live application smoke test confirmed that Soniox funding is now
+active: a private Storage recording was downloaded by the queue Worker,
+normalized, transcribed, diarized, and persisted to PostgreSQL. Processing then
+stopped at `classify_turns` because the valid OpenAI project key returned HTTP
+429 for exhausted API quota.
 
 ## Temporal Local
 
@@ -122,5 +149,7 @@ Temporal Cloud remains a separate pending deployment step.
 
 ## Intentionally omitted
 
-- Local GPU drivers, CUDA, PyTorch, diarization models, and separation models.
-- Local FFmpeg and document converters; production processing uses cloud images.
+- Local GPU drivers, CUDA, PyTorch, pyannote weights, and separation models.
+  These are optional because the selected Soniox API path includes speaker
+  diarization.
+- Local document converters; production processing can use cloud images.

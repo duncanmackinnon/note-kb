@@ -12,6 +12,10 @@
   deployed to the `lattice-dev` Supabase project.
 - Supabase SSR browser/server clients, Next.js session-refresh proxy, hosted
   Auth configuration synchronization, and a live PostgREST/RLS smoke-test route.
+- A development-only Supabase Auth bootstrap, real workspace/course/lecture
+  dashboard, private Storage uploads, processing queue submission, stage status,
+  and persisted transcript previews with `DEMO_MODE=false`.
+- KaTeX rendering for equation note blocks, including accessible MathML output.
 - Ordered workflow rules plus a Temporal workflow and stage activity boundary.
 - Python provider protocols, demo providers, cloud FFmpeg function, lightweight
   Temporal worker container, professor-role scoring, focused-turn policy,
@@ -28,7 +32,7 @@
 - Model-backed note, graph, exercise, and flashcard generation.
 - Deterministic code/equation/chart validation sandboxes.
 - PDF, DOCX, PPTX, XLSX, and Anki exporters.
-- Supabase authentication UI and signed resumable uploads.
+- Production authentication UI, account recovery, and resumable large-file uploads.
 - Expo mobile client and encrypted portable lecture bundles.
 
 These are isolated extension points rather than changes to the evidence model,
@@ -36,9 +40,11 @@ public contracts, workflow order, or storage architecture.
 
 ## Current non-production boundaries
 
-- The web repository uses advanced deterministic demo data while
-  `DEMO_MODE=true`.
-- Later worker stages return explicit `skipped` results until their adapters are
-  configured; they do not fabricate completion.
+- The polished lecture note workspace remains available as deterministic sample
+  data in demo mode. Live development mode currently uses a purpose-built
+  operations dashboard while generated notes and study artifacts are being
+  connected to the full workspace renderer.
+- OpenAI generation requires API project quota. Soniox transcription and
+  diarization persist successfully even when a later OpenAI stage fails.
 - Acceptance targets require a representative, consented evaluation corpus
   before they can be claimed.

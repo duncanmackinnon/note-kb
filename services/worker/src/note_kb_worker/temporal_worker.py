@@ -13,13 +13,7 @@ from temporalio.worker import Worker
 
 with workflow.unsafe.imports_passed_through():
     from note_kb_worker.pipeline import LECTURE_STAGES, LectureJob, LecturePipeline
-    from note_kb_worker.providers import (
-        DemoEmbeddingProvider,
-        DemoLanguageModelProvider,
-        DemoRerankProvider,
-        DemoSpeechProvider,
-        ProviderRegistry,
-    )
+    from note_kb_worker.providers import build_registry
     from note_kb_worker.settings import get_settings
 
 
@@ -37,19 +31,10 @@ class StageActivityInput:
     lecture: LectureWorkflowInput
     stage: str
 
-
-def build_registry() -> ProviderRegistry:
-    registry = ProviderRegistry()
-    registry.register("speech", "demo", DemoSpeechProvider)
-    registry.register("language", "demo", DemoLanguageModelProvider)
-    registry.register("embedding", "demo", DemoEmbeddingProvider)
-    registry.register("rerank", "demo", DemoRerankProvider)
-    return registry
-
-
 @activity.defn
 async def execute_lecture_stage(stage_input: StageActivityInput) -> dict[str, Any]:
-    pipeline = LecturePipeline(get_settings(), build_registry())
+    settings = get_settings()
+    pipeline = LecturePipeline(settings, build_registry(settings))
     lecture = stage_input.lecture
     job = LectureJob(
         lecture_id=lecture.lecture_id,

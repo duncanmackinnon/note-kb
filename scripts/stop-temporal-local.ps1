@@ -29,4 +29,4 @@ if ($listener) {
   }
 }
 
-Write-Host "Temporal Local and the Lattice Temporal Worker are stopped."
+Write-Host "Temporal Local and the Note Tool Temporal Worker are stopped."

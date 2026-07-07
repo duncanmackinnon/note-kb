@@ -38,8 +38,17 @@ import {
   localizeClipAsset,
   resolveClipUrl,
 } from "@/lib/local-media";
+import { HandwrittenText } from "@/components/handwritten-text";
+import { InkNotebook } from "@/components/ink-notebook";
+import { MathExpression } from "@/components/math-expression";
+import {
+  machineLabelDisplay,
+  speakerConfidenceDisplay,
+  speakerRoleDisplay,
+  turnKindDisplay,
+} from "@/lib/speaker-display";
 
-type MainView = "notes" | "transcript" | "graph" | "study";
+type MainView = "notes" | "ink" | "transcript" | "graph" | "study";
 
 const queryModes: { value: QueryMode; label: string }[] = [
   { value: "evidence", label: "Evidence" },
@@ -54,7 +63,7 @@ const queryModes: { value: QueryMode; label: string }[] = [
 export function LectureWorkspace({ data }: { data: DemoWorkspace }) {
   const [mainView, setMainView] = useState<MainView>("notes");
   const [transcriptView, setTranscriptView] = useState<TranscriptView>("focused");
-  const [theme, setTheme] = useState<NoteTheme>("academic");
+  const [theme, setTheme] = useState<NoteTheme>("handwritten");
   const [queryMode, setQueryMode] = useState<QueryMode>("explain");
   const [question, setQuestion] = useState(
     "Why can a larger learning rate make gradient descent unstable?",
@@ -126,6 +135,17 @@ export function LectureWorkspace({ data }: { data: DemoWorkspace }) {
     setPlaybackMessage(`Playing "${clip.title}".`);
   }
 
+  function openNoteBlock(blockId: string) {
+    setMainView("notes");
+    focusLinkedElement(`note-block-${blockId}`);
+  }
+
+  function openTranscriptSegment(segmentId: string) {
+    setMainView("transcript");
+    setTranscriptView("evidence");
+    focusLinkedElement(`transcript-segment-${segmentId}`);
+  }
+
   async function prepareUpload(file: File) {
     setUploadMessage("Validating upload contract…");
     const response = await fetch(`/api/v1/lectures/${data.lecture.id}/uploads`, {
@@ -157,7 +177,7 @@ export function LectureWorkspace({ data }: { data: DemoWorkspace }) {
             <Waves size={20} strokeWidth={2.4} />
           </div>
           <div>
-            <strong>Lattice</strong>
+            <strong>Note Tool</strong>
             <span>Lecture intelligence</span>
           </div>
         </div>
@@ -283,6 +303,12 @@ export function LectureWorkspace({ data }: { data: DemoWorkspace }) {
             onClick={() => setMainView("notes")}
           />
           <ViewTab
+            icon={<NotebookTabs size={17} />}
+            label="Ink notebook"
+            active={mainView === "ink"}
+            onClick={() => setMainView("ink")}
+          />
+          <ViewTab
             icon={<FileText size={17} />}
             label="Transcript"
             active={mainView === "transcript"}
@@ -312,6 +338,22 @@ export function LectureWorkspace({ data }: { data: DemoWorkspace }) {
                 localClipIds={localClipIds}
                 localizeClip={localizeClip}
                 playClip={playClip}
+              />
+            ) : null}
+            {mainView === "ink" ? (
+              <InkNotebook
+                storageKey={`demo:${data.workspace.id}:${data.lecture.id}:ink`}
+                title="Write beside the generated notes"
+                description="Use a stylus or finger for traditional note taking while the app keeps the evidence-backed lecture package next to it."
+                linkContext={{
+                  lectureDurationMs: data.lecture.durationMs,
+                  notes: data.notes,
+                  transcript: data.transcript,
+                  clips: data.clips,
+                  onOpenNoteBlock: openNoteBlock,
+                  onOpenTranscriptSegment: openTranscriptSegment,
+                  onPlayClip: playClip,
+                }}
               />
             ) : null}
             {mainView === "transcript" ? (
@@ -416,6 +458,8 @@ function NotesView({
   localizeClip: (clip: AudioClipManifest) => Promise<void>;
   playClip: (clip: AudioClipManifest) => Promise<void>;
 }) {
+  const handwritten = theme === "handwritten";
+
   return (
     <>
       <div className="panel-toolbar">
@@ -435,14 +479,18 @@ function NotesView({
       <article className="note-document">
         <header className="note-header">
           <span className="note-kicker">Machine Learning Foundations · Lecture 08</span>
-          <h2>{data.notes.title}</h2>
-          <p>{data.notes.overview}</p>
+          <h2>
+            <HandwrittenText text={data.notes.title} enabled={handwritten} />
+          </h2>
+          <p>
+            <HandwrittenText text={data.notes.overview} enabled={handwritten} />
+          </p>
           <div className="learning-objectives">
             <strong>After this lecture, you should be able to</strong>
             <ul>
               {data.notes.learningObjectives.map((objective) => (
                 <li key={objective}>
-                  <Check size={15} /> {objective}
+                  <Check size={15} /> <HandwrittenText text={objective} enabled={handwritten} />
                 </li>
               ))}
             </ul>
@@ -458,6 +506,7 @@ function NotesView({
               localClipIds={localClipIds}
               localizeClip={localizeClip}
               playClip={playClip}
+              handwritten={handwritten}
             />
           ))}
         </div>
@@ -466,7 +515,9 @@ function NotesView({
           <h3>Lecture summary</h3>
           <ol>
             {data.notes.summary.map((item) => (
-              <li key={item}>{item}</li>
+              <li key={item}>
+                <HandwrittenText text={item} enabled={handwritten} />
+              </li>
             ))}
           </ol>
         </section>
@@ -481,12 +532,14 @@ function NoteBlockView({
   localClipIds,
   localizeClip,
   playClip,
+  handwritten,
 }: {
   block: NoteBlock;
   clips: AudioClipManifest[];
   localClipIds: string[];
   localizeClip: (clip: AudioClipManifest) => Promise<void>;
   playClip: (clip: AudioClipManifest) => Promise<void>;
+  handwritten: boolean;
 }) {
   const citationFooter = block.citations.length ? (
     <div className="citation-row">
@@ -498,48 +551,72 @@ function NoteBlockView({
       ))}
     </div>
   ) : null;
+  const anchorProps = {
+    id: `note-block-${block.id}`,
+    "data-note-block-id": block.id,
+  };
 
   switch (block.type) {
     case "heading":
       return (
-        <section className="note-section-heading">
-          <h3>{block.text}</h3>
+        <section {...anchorProps} className="note-section-heading">
+          <h3>
+            <HandwrittenText text={block.text} enabled={handwritten} />
+          </h3>
         </section>
       );
     case "explanation":
       return (
-        <section className="note-prose">
-          {block.title ? <h4>{block.title}</h4> : null}
-          <p>{block.text}</p>
+        <section {...anchorProps} className="note-prose">
+          {block.title ? (
+            <h4>
+              <HandwrittenText text={block.title} enabled={handwritten} />
+            </h4>
+          ) : null}
+          <p>
+            <HandwrittenText text={block.text} enabled={handwritten} />
+          </p>
           {citationFooter}
         </section>
       );
     case "definition":
       return (
-        <section className="definition-card">
+        <section {...anchorProps} className="definition-card">
           <span>Definition</span>
-          <h4>{block.term}</h4>
-          <p>{block.definition}</p>
+          <h4>
+            <HandwrittenText text={block.term} enabled={handwritten} />
+          </h4>
+          <p>
+            <HandwrittenText text={block.definition} enabled={handwritten} />
+          </p>
           {citationFooter}
         </section>
       );
     case "equation":
       return (
-        <section className="equation-card">
-          <code>{block.latex}</code>
-          <p>{block.explanation}</p>
+        <section {...anchorProps} className="equation-card">
+          <MathExpression latex={block.latex} />
+          <p>
+            <HandwrittenText text={block.explanation} enabled={handwritten} />
+          </p>
           {citationFooter}
         </section>
       );
     case "example":
       return (
-        <section className="example-card">
+        <section {...anchorProps} className="example-card">
           <span>Professor’s example</span>
-          <h4>{block.title}</h4>
-          <p>{block.body}</p>
+          <h4>
+            <HandwrittenText text={block.title} enabled={handwritten} />
+          </h4>
+          <p>
+            <HandwrittenText text={block.body} enabled={handwritten} />
+          </p>
           <ol>
             {block.steps.map((step) => (
-              <li key={step}>{step}</li>
+              <li key={step}>
+                <HandwrittenText text={step} enabled={handwritten} />
+              </li>
             ))}
           </ol>
           {citationFooter}
@@ -547,46 +624,58 @@ function NoteBlockView({
       );
     case "warning":
       return (
-        <section className="warning-card">
+        <section {...anchorProps} className="warning-card">
           <TriangleAlert size={19} />
           <div>
-            <h4>{block.title}</h4>
-            <p>{block.body}</p>
+            <h4>
+              <HandwrittenText text={block.title} enabled={handwritten} />
+            </h4>
+            <p>
+              <HandwrittenText text={block.body} enabled={handwritten} />
+            </p>
             {citationFooter}
           </div>
         </section>
       );
     case "examCue":
       return (
-        <section className="exam-card">
+        <section {...anchorProps} className="exam-card">
           <span>{block.explicit ? "Explicit exam cue" : "Inferred emphasis"}</span>
-          <p>{block.body}</p>
+          <p>
+            <HandwrittenText text={block.body} enabled={handwritten} />
+          </p>
           {citationFooter}
         </section>
       );
     case "diagram":
       return (
-        <section className="diagram-card">
-          <h4>{block.title}</h4>
+        <section {...anchorProps} className="diagram-card">
+          <h4>
+            <HandwrittenText text={block.title} enabled={handwritten} />
+          </h4>
           <StepSizeDiagram />
-          <p className="diagram-alt">{block.alt}</p>
+          <p className="diagram-alt">
+            <HandwrittenText text={block.alt} enabled={handwritten} />
+          </p>
           {citationFooter}
         </section>
       );
     case "code":
       return (
-        <section className="code-card">
+        <section {...anchorProps} className="code-card">
           <pre>
             <code>{block.code}</code>
           </pre>
-          <p>{block.explanation}</p>
+          <p>
+            <HandwrittenText text={block.explanation} enabled={handwritten} />
+          </p>
           {citationFooter}
         </section>
       );
     case "transcriptExcerpt":
       return (
-        <blockquote>
-          “{block.text}”
+        <blockquote {...anchorProps}>
+          “<HandwrittenText text={block.text} enabled={handwritten} />”
           <footer>
             {block.speaker} · {formatTimestamp(block.startMs)}
           </footer>
@@ -594,12 +683,14 @@ function NoteBlockView({
       );
     case "reconstruction":
       return (
-        <section className="reconstruction-card">
+        <section {...anchorProps} className="reconstruction-card">
           <div className="reconstruction-label">
             <TriangleAlert size={16} />
             Contextual reconstruction · {Math.round(block.confidence * 100)}%
           </div>
-          <p>{block.body}</p>
+          <p>
+            <HandwrittenText text={block.body} enabled={handwritten} />
+          </p>
           <small>This describes likely meaning, not recovered verbatim speech.</small>
           {citationFooter}
         </section>
@@ -609,7 +700,7 @@ function NoteBlockView({
       if (!clip) return null;
       const localized = localClipIds.includes(clip.id);
       return (
-        <section className="inline-audio-card">
+        <section {...anchorProps} className="inline-audio-card">
           <button
             className="play-button"
             type="button"
@@ -684,6 +775,8 @@ function TranscriptViewPanel({
                 : segment.focusedText;
           return (
             <article
+              id={`transcript-segment-${segment.id}`}
+              data-transcript-segment-id={segment.id}
               className={`transcript-row role-${segment.speakerRole} ${
                 segment.reconstruction ? "has-reconstruction" : ""
               }`}
@@ -698,8 +791,18 @@ function TranscriptViewPanel({
               <div className="transcript-content">
                 <div className="speaker-line">
                   <strong>{segment.speakerLabel}</strong>
-                  <span>{humanizeTurnKind(segment.turnKind)}</span>
-                  <span className="confidence">{Math.round(segment.confidence * 100)}%</span>
+                  <span>
+                    {speakerRoleDisplay(
+                      segment.speakerRole,
+                      segment.speakerConfidence,
+                    )}
+                  </span>
+                  <span>{turnKindDisplay(segment.turnKind)}</span>
+                  {speakerConfidenceDisplay(segment.speakerConfidence) ? (
+                    <span className="confidence">
+                      {speakerConfidenceDisplay(segment.speakerConfidence)}
+                    </span>
+                  ) : null}
                 </div>
                 <p>{text}</p>
                 {segment.revisions.length && view !== "evidence" ? (
@@ -710,7 +813,7 @@ function TranscriptViewPanel({
                         <del>{revision.originalText}</del>
                         <ins>{revision.revisedText}</ins>
                         <small>
-                          {revision.reason.replaceAll("_", " ")} ·{" "}
+                          {machineLabelDisplay(revision.reason)} ·{" "}
                           {Math.round(revision.confidence * 100)}%
                         </small>
                       </div>
@@ -722,7 +825,7 @@ function TranscriptViewPanel({
                     <TriangleAlert size={15} />
                     <div>
                       <strong>
-                        {segment.reconstruction.kind.replaceAll("_", " ")} ·{" "}
+                        {machineLabelDisplay(segment.reconstruction.kind)} ·{" "}
                         {Math.round(segment.reconstruction.confidence * 100)}%
                       </strong>
                       <p>{segment.reconstruction.bestInterpretation}</p>
@@ -1057,13 +1160,19 @@ function ViewTab({
   );
 }
 
-function humanizeTurnKind(value: string) {
-  return value.replaceAll("_", " ");
-}
-
 function wrapSvgText(value: string): string[] {
   const words = value.split(" ");
   if (words.length <= 2) return [value];
   const midpoint = Math.ceil(words.length / 2);
   return [words.slice(0, midpoint).join(" "), words.slice(midpoint).join(" ")];
+}
+
+function focusLinkedElement(id: string) {
+  window.setTimeout(() => {
+    const element = document.getElementById(id);
+    if (!element) return;
+    element.scrollIntoView({ behavior: "smooth", block: "center" });
+    element.classList.add("linked-ink-target");
+    window.setTimeout(() => element.classList.remove("linked-ink-target"), 1800);
+  }, 50);
 }

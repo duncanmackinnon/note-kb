@@ -1,6 +1,6 @@
-# Lattice
+# Note Tool
 
-Lattice is an evidence-first lecture intelligence system. It keeps raw evidence,
+Note Tool is an evidence-first lecture note system. It keeps raw evidence,
 corrected text, and professor-focused reading material separate; reconstructs
 obscured regions without presenting inference as recorded speech; links notes to
 audio and visual evidence; and builds course and student-mastery graphs.
@@ -61,8 +61,9 @@ demo speech provider. Production normalization runs in cloud compute.
 ## Documentation
 
 - [Architecture](docs/architecture.md)
-- [Infrastructure and account setup](docs/setup.md)
+- [External accounts and credentials setup](docs/setup.md)
 - [Temporal Cloud setup](docs/temporal-setup.md)
+- [Vercel recruiter demo deployment](docs/vercel-recruiter-demo.md)
 - [Current setup status](docs/setup-status.md)
 - [Evaluation and release gates](docs/evaluation.md)
 - [Implementation status](docs/implementation-status.md)

@@ -15,12 +15,8 @@ media_image = (
     .add_local_python_source("note_kb_worker")
 )
 
-worker_secrets = modal.Secret.from_name("lattice-worker-secrets")
-
-
 @app.function(
     image=media_image,
-    secrets=[worker_secrets],
     cpu=2,
     memory=4096,
     timeout=1800,

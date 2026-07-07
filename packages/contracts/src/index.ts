@@ -42,6 +42,7 @@ export const evidenceReferenceSchema = z.object({
     "spreadsheet",
     "image",
     "note",
+    "ink",
   ]),
   sourceId: z.string(),
   label: z.string(),
@@ -119,6 +120,7 @@ export const timelineEventSchema = z.object({
     "figure",
     "audio_clip",
     "bookmark",
+    "ink_note",
   ]),
   startMs: z.number().int().nonnegative(),
   endMs: z.number().int().nonnegative().optional(),
@@ -268,6 +270,49 @@ export const noteDocumentSchema = z.object({
   version: z.number().int().positive(),
 });
 export type NoteDocument = z.infer<typeof noteDocumentSchema>;
+
+export const inkToolSchema = z.enum(["pen", "highlighter"]);
+export type InkTool = z.infer<typeof inkToolSchema>;
+
+export const inkPointSchema = z.object({
+  x: z.number().min(0).max(1),
+  y: z.number().min(0).max(1),
+  pressure: z.number().min(0).max(1),
+});
+export type InkPoint = z.infer<typeof inkPointSchema>;
+
+export const inkEvidenceAnchorSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["note_block", "transcript_segment", "audio_clip"]),
+  targetId: z.string(),
+  label: z.string(),
+  confidence: z.number().min(0).max(1),
+  linkMethod: z.enum(["page_position", "time_proximity", "manual", "ocr_text"]),
+  startMs: z.number().int().nonnegative().optional(),
+  endMs: z.number().int().nonnegative().optional(),
+  quote: z.string().optional(),
+});
+export type InkEvidenceAnchor = z.infer<typeof inkEvidenceAnchorSchema>;
+
+export const inkStrokeSchema = z.object({
+  id: z.string(),
+  tool: inkToolSchema,
+  color: z.string(),
+  width: z.number().positive(),
+  points: z.array(inkPointSchema),
+  createdAt: z.string().datetime(),
+  anchors: z.array(inkEvidenceAnchorSchema),
+});
+export type InkStroke = z.infer<typeof inkStrokeSchema>;
+
+export const inkPageSchema = z.object({
+  id: z.string(),
+  workspaceId: z.string(),
+  lectureId: z.string(),
+  strokes: z.array(inkStrokeSchema),
+  updatedAt: z.string().datetime(),
+});
+export type InkPage = z.infer<typeof inkPageSchema>;
 
 export const masteryStateSchema = z.object({
   conceptId: z.string(),

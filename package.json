@@ -8,6 +8,8 @@
   },
   "scripts": {
     "dev": "turbo dev",
+    "dev:lan": "powershell -ExecutionPolicy Bypass -File scripts/start-lan-dev.ps1",
+    "dev:lan:3001": "powershell -ExecutionPolicy Bypass -File scripts/start-lan-dev.ps1 -Port 3001",
     "build": "turbo build",
     "lint": "turbo lint",
     "typecheck": "turbo typecheck",

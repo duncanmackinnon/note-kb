@@ -34,14 +34,21 @@ class Settings(BaseSettings):
     derived_audio_retention_hours: int = Field(default=168, ge=1)
 
     soniox_api_key: str | None = None
+    soniox_api_base_url: str = "https://api.soniox.com"
+    soniox_model: str = "stt-async-v5"
     elevenlabs_api_key: str | None = None
     mistral_api_key: str | None = None
     huggingface_token: str | None = None
     google_generative_ai_api_key: str | None = None
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
+    openai_api_base_url: str = "https://api.openai.com/v1"
+    openai_model: str = "gpt-5.4-mini"
     cohere_api_key: str | None = None
     voyage_api_key: str | None = None
+    voyage_api_base_url: str = "https://api.voyageai.com/v1"
+    voyage_embedding_model: str = "voyage-4"
+    voyage_rerank_model: str = "rerank-2.5-lite"
 
 
 @lru_cache

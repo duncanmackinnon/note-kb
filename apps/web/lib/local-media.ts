@@ -1,6 +1,6 @@
 import type { AudioClipManifest } from "@note-kb/contracts";
 
-const databaseName = "lattice-local-media";
+const databaseName = "note-tool-local-media";
 const storeName = "clip-manifests";
 const clipsDirectoryName = "clips";
 
