@@ -1,39 +1,38 @@
+import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 
-import {
-  demoClips,
-  demoConceptEdges,
-  demoConcepts,
-  demoLecture,
-  demoNotes,
-  demoTranscript,
-} from "@/lib/demo-data";
+import { getLectureDetailBundle } from "@/lib/repository";
 
 export async function POST(
   _request: Request,
   context: { params: Promise<{ lectureId: string }> },
 ) {
   const { lectureId } = await context.params;
-  if (lectureId !== demoLecture.id) {
+  const bundle = await getLectureDetailBundle(lectureId);
+  if (!bundle) {
     return NextResponse.json({ error: "Lecture not found" }, { status: 404 });
   }
+
+  const exportedAt = new Date().toISOString();
+  const payload = {
+    schemaVersion: "1.0",
+    exportedAt,
+    lecture: bundle.lecture,
+    transcript: bundle.transcript,
+    notes: bundle.notes,
+    clips: bundle.clips,
+    inkPages: bundle.inkPages,
+    concepts: bundle.concepts,
+    conceptEdges: bundle.conceptEdges,
+  };
+  const serialized = JSON.stringify(payload);
+  const manifestHash = `sha256:${createHash("sha256").update(serialized).digest("hex")}`;
+
   return NextResponse.json({
     data: {
-      schemaVersion: 1,
-      lecture: demoLecture,
-      transcriptLayers: ["evidence", "corrected", "focused"],
-      transcriptSegmentCount: demoTranscript.length,
-      noteDocument: { id: demoNotes.id, version: demoNotes.version },
-      clips: demoClips,
-      conceptSubset: {
-        concepts: demoConcepts.map(({ id, label, kind }) => ({ id, label, kind })),
-        edges: demoConceptEdges,
-      },
-      encryption: {
-        requiredForDownload: true,
-        algorithm: "AES-256-GCM",
-      },
-      manifestHash: "sha256:demo-bundle-manifest",
+      manifestHash,
+      exportedAt,
+      bundle: payload,
     },
   });
 }

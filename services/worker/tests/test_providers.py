@@ -7,6 +7,8 @@ import httpx
 import pytest
 from pydantic import BaseModel
 
+from note_kb_worker.providers.demo import DemoEmbeddingProvider
+from note_kb_worker.providers.gemini import GeminiLanguageModelProvider
 from note_kb_worker.providers.openai import OpenAILanguageModelProvider
 from note_kb_worker.providers.soniox import SonioxSpeechProvider
 from note_kb_worker.providers.voyage import (
@@ -137,6 +139,55 @@ async def test_openai_provider_requests_structured_output() -> None:
 
     assert answer.title == "Gradient descent"
     assert answer.points == ["Move downhill"]
+
+
+@pytest.mark.asyncio
+async def test_gemini_provider_requests_structured_output() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert request.url.path == "/v1beta/models/gemini-2.5-flash:generateContent"
+        assert request.headers["x-goog-api-key"] == "gemini-test-key"
+        assert body["generationConfig"]["responseMimeType"] == "application/json"
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": '{"title":"Smoothness","points":["Step below 2/L"]}',
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    provider = GeminiLanguageModelProvider(
+        "gemini-test-key",
+        base_url="https://gemini.test/v1beta",
+        transport=httpx.MockTransport(handler),
+    )
+    answer = await provider.generate_structured(
+        task="notes",
+        instructions="Generate grounded notes.",
+        context={"transcript": "Keep step size below 2/L."},
+        output_model=GeneratedAnswer,
+    )
+
+    assert answer.title == "Smoothness"
+    assert answer.points == ["Step below 2/L"]
+
+
+@pytest.mark.asyncio
+async def test_demo_embedding_provider_uses_1024_dimensions() -> None:
+    provider = DemoEmbeddingProvider()
+    assert provider.dimensions == 1024
+    vectors = await provider.embed(["gradient descent"])
+    assert len(vectors) == 1
+    assert len(vectors[0]) == 1024
 
 
 @pytest.mark.asyncio

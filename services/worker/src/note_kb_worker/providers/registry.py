@@ -7,6 +7,7 @@ from note_kb_worker.providers.demo import (
     DemoRerankProvider,
     DemoSpeechProvider,
 )
+from note_kb_worker.providers.gemini import GeminiLanguageModelProvider
 from note_kb_worker.providers.openai import OpenAILanguageModelProvider
 from note_kb_worker.providers.soniox import SonioxSpeechProvider
 from note_kb_worker.providers.voyage import VoyageEmbeddingProvider, VoyageRerankProvider
@@ -28,6 +29,16 @@ def build_registry(settings: Settings) -> ProviderRegistry:
                 settings.soniox_api_key or "",
                 model=settings.soniox_model,
                 base_url=settings.soniox_api_base_url,
+            ),
+        )
+    if settings.google_generative_ai_api_key:
+        registry.register(
+            "language",
+            "gemini",
+            lambda: GeminiLanguageModelProvider(
+                settings.google_generative_ai_api_key or "",
+                model=settings.gemini_model,
+                base_url=settings.gemini_api_base_url,
             ),
         )
     if settings.openai_api_key:

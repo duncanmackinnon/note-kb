@@ -13,14 +13,16 @@ import structlog
 from pydantic import BaseModel
 
 from note_kb_worker.domain import (
+    EvidenceReference,
     ProfessorInference,
+    ReconstructionCandidate,
     SpeakerFeatures,
     SpeechResult,
     StageArtifact,
     StageResult,
     TurnKind,
 )
-from note_kb_worker.intelligence import infer_professor
+from note_kb_worker.intelligence import adjudicate_reconstruction, infer_professor
 from note_kb_worker.media import MediaToolUnavailable, cut_clip, inspect_media, normalize_audio
 from note_kb_worker.pipeline_artifacts import (
     ClassifiedTranscript,
@@ -391,20 +393,78 @@ class LecturePipeline:
 
     async def _recover_interruptions(self, job: LectureJob) -> StageResult:
         transcript = self._read_model(job, "transcript.raw.json", SpeechResult)
-        candidates = [
-            {
-                "external_id": segment.external_id,
-                "reason": (
-                    "overlap" if segment.overlapped else "low_asr_confidence"
-                ),
-                "start_ms": segment.start_ms,
-                "end_ms": segment.end_ms,
-                "status": "requires_audio_recovery",
-            }
-            for segment in transcript.segments
-            if segment.overlapped
-            or (segment.confidence is not None and segment.confidence < 0.65)
-        ]
+        candidates: list[dict[str, Any]] = []
+        for idx, segment in enumerate(transcript.segments):
+            is_obscured = segment.overlapped or (
+                segment.confidence is not None and segment.confidence < 0.65
+            )
+            if not is_obscured:
+                continue
+
+            evidence = [
+                EvidenceReference(
+                    id=f"ev-{segment.external_id}",
+                    source_type="transcript",
+                    source_id=segment.external_id,
+                    label=f"Obscured segment ({segment.start_ms}-{segment.end_ms} ms)",
+                    start_ms=segment.start_ms,
+                    end_ms=segment.end_ms,
+                    quote=segment.text[:160] if segment.text else None,
+                )
+            ]
+            recon_candidates: list[ReconstructionCandidate] = []
+            base_conf = float(segment.confidence if segment.confidence is not None else 0.45)
+            for alt in segment.alternatives[:3]:
+                if alt.strip():
+                    recon_candidates.append(
+                        ReconstructionCandidate(
+                            text=alt.strip(),
+                            source="original_audio",
+                            acoustic_confidence=min(1.0, base_conf + 0.1),
+                            language_confidence=0.72,
+                            professor_match=0.65,
+                        )
+                    )
+
+            prev_text = transcript.segments[idx - 1].text if idx > 0 else ""
+            next_text = (
+                transcript.segments[idx + 1].text
+                if idx + 1 < len(transcript.segments)
+                else ""
+            )
+            surrounding = " ".join(
+                part.strip() for part in (prev_text, next_text) if part.strip()
+            )
+            if surrounding:
+                recon_candidates.append(
+                    ReconstructionCandidate(
+                        text=(
+                            "Contextual meaning anchored by surrounding lecture thread: "
+                            f"{surrounding[:180]}"
+                        ),
+                        source="context",
+                        acoustic_confidence=min(0.4, base_conf),
+                        language_confidence=0.68,
+                        professor_match=0.7,
+                    )
+                )
+
+            adjudicated = adjudicate_reconstruction(recon_candidates, evidence)
+            candidates.append(
+                {
+                    "external_id": segment.external_id,
+                    "reason": "overlap" if segment.overlapped else "low_asr_confidence",
+                    "start_ms": segment.start_ms,
+                    "end_ms": segment.end_ms,
+                    "status": (
+                        "unrecoverable"
+                        if adjudicated.kind.value == "UNRECOVERABLE"
+                        else "adjudicated"
+                    ),
+                    "reconstruction": adjudicated.model_dump(mode="json"),
+                }
+            )
+
         path = self._write_json(
             job,
             "interruption-recovery.json",

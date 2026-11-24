@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -193,10 +194,10 @@ async def finish_stage(
 async def persist_transcript(
     connection: asyncpg.Connection[Any],
     lecture: QueuedLecture,
-) -> None:
+) -> tuple[dict[str, str], str | None]:
     transcript_path = lecture.work_dir / "transcript.raw.json"
     if not transcript_path.exists():
-        return
+        return {}, None
 
     transcript = orjson.loads(transcript_path.read_bytes())
     classifications_path = lecture.work_dir / "turn-classifications.json"
@@ -213,10 +214,13 @@ async def persist_transcript(
         item["external_id"]: item["turn_kind"]
         for item in classifications.get("segments", [])
     }
-    corrected_text = {
-        item["external_id"]: item["corrected_text"]
+    corrected_map = {
+        item["external_id"]: item
         for item in corrections.get("segments", [])
     }
+
+    segment_ids: dict[str, str] = {}
+    professor_speaker_id: str | None = None
 
     async with connection.transaction():
         await connection.execute(
@@ -262,10 +266,11 @@ async def persist_transcript(
             external_id = str(segment["external_id"])
             speaker_key = str(segment.get("speaker_key") or "UNKNOWN")
             evidence_text = str(segment["text"])
-            revised = corrected_text.get(external_id, evidence_text)
+            corr_item = corrected_map.get(external_id)
+            revised = str(corr_item["corrected_text"]) if corr_item else evidence_text
             turn_kind = kinds.get(external_id, "uncertain")
             collapsed = turn_kind in {"side_conversation", "noise"}
-            await connection.execute(
+            seg_db_id = await connection.fetchval(
                 """
                 insert into public.transcript_segments (
                   workspace_id, lecture_id, speaker_id, sequence, start_ms, end_ms,
@@ -277,6 +282,7 @@ async def persist_transcript(
                   $1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9,
                   $10::public.turn_kind, $11, $12, $13, $14, $15::jsonb, $16::jsonb
                 )
+                returning id::text
                 """,
                 lecture.workspace_id,
                 lecture.lecture_id,
@@ -302,6 +308,27 @@ async def persist_transcript(
                     }
                 ),
             )
+            if seg_db_id is not None:
+                segment_ids[external_id] = str(seg_db_id)
+
+                if revised.strip() != evidence_text.strip():
+                    rev_conf = float(corr_item.get("confidence", 0.85)) if corr_item else 0.85
+                    await connection.execute(
+                        """
+                        insert into public.transcript_revisions (
+                          workspace_id, segment_id, original_text, revised_text,
+                          reason, confidence, processing_run_id
+                        )
+                        values ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::uuid)
+                        """,
+                        lecture.workspace_id,
+                        str(seg_db_id),
+                        evidence_text,
+                        revised,
+                        "terminology",
+                        min(1.0, max(0.0, rev_conf)),
+                        lecture.processing_run_id,
+                    )
 
         professor_speaker_id = speaker_ids.get(str(professor.get("speaker_id")))
         await connection.execute(
@@ -318,6 +345,264 @@ async def persist_transcript(
             professor_speaker_id,
             professor.get("score"),
         )
+
+    return segment_ids, professor_speaker_id
+
+
+async def persist_derived_artifacts(
+    connection: asyncpg.Connection[Any],
+    lecture: QueuedLecture,
+    *,
+    segment_ids: dict[str, str],
+    professor_speaker_id: str | None,
+) -> None:
+    recovery_path = lecture.work_dir / "interruption-recovery.json"
+    notes_path = lecture.work_dir / "notes.json"
+    study_path = lecture.work_dir / "study-materials.json"
+    clips_path = lecture.work_dir / "clips.json"
+    embeddings_path = lecture.work_dir / "course-model-embeddings.json"
+
+    async with connection.transaction():
+        if recovery_path.exists():
+            recovery = orjson.loads(recovery_path.read_bytes())
+            await connection.execute(
+                "delete from public.reconstructions where lecture_id = $1::uuid",
+                lecture.lecture_id,
+            )
+            for item in recovery.get("candidates", []):
+                recon = item.get("reconstruction")
+                if not isinstance(recon, dict):
+                    continue
+                ext_id = str(item.get("external_id", ""))
+                await connection.execute(
+                    """
+                    insert into public.reconstructions (
+                      workspace_id, lecture_id, segment_id, kind, start_ms, end_ms,
+                      best_interpretation, interpretation_level, alternatives,
+                      confidence, adjudication
+                    )
+                    values (
+                      $1::uuid, $2::uuid, $3::uuid, $4::public.reconstruction_kind,
+                      $5, $6, $7, $8, $9::jsonb, $10, $11::jsonb
+                    )
+                    """,
+                    lecture.workspace_id,
+                    lecture.lecture_id,
+                    segment_ids.get(ext_id),
+                    str(recon.get("kind", "UNRECOVERABLE")),
+                    int(item.get("start_ms", 0)),
+                    int(item.get("end_ms", 1)),
+                    recon.get("best_interpretation"),
+                    str(recon.get("interpretation_level", "unknown")),
+                    json.dumps(recon.get("alternatives", [])),
+                    float(recon.get("confidence", 0.0)),
+                    json.dumps({"reason": item.get("reason", "low_asr_confidence")}),
+                )
+
+        if notes_path.exists():
+            notes = orjson.loads(notes_path.read_bytes())
+            await connection.execute(
+                "delete from public.note_documents where lecture_id = $1::uuid",
+                lecture.lecture_id,
+            )
+            blocks: list[dict[str, Any]] = []
+            for sec_idx, section in enumerate(notes.get("sections", [])):
+                heading = str(section.get("heading", f"Section {sec_idx + 1}"))
+                blocks.append(
+                    {
+                        "id": f"heading-{sec_idx + 1}",
+                        "type": "heading",
+                        "level": 2,
+                        "text": heading,
+                        "citations": [],
+                    }
+                )
+                bullets = [str(b) for b in section.get("bullets", []) if str(b).strip()]
+                if bullets:
+                    blocks.append(
+                        {
+                            "id": f"exp-{sec_idx + 1}",
+                            "type": "explanation",
+                            "title": heading,
+                            "text": " ".join(bullets),
+                            "citations": [],
+                        }
+                    )
+
+            document_payload = {
+                "id": f"note-doc-{lecture.lecture_id}",
+                "lectureId": lecture.lecture_id,
+                "title": str(notes.get("title", "Lecture Notes")),
+                "theme": "academic",
+                "version": 1,
+                "overview": str(notes.get("summary", "")),
+                "learningObjectives": [],
+                "blocks": blocks,
+                "summary": [str(notes.get("summary", ""))] if notes.get("summary") else [],
+                "glossary": [],
+                "exercises": [],
+            }
+            doc_id = await connection.fetchval(
+                """
+                insert into public.note_documents (
+                  workspace_id, lecture_id, title, theme, schema_version,
+                  document, version, status
+                )
+                values ($1::uuid, $2::uuid, $3, 'academic', '1.0', $4::jsonb, 1, 'published')
+                returning id::text
+                """,
+                lecture.workspace_id,
+                lecture.lecture_id,
+                document_payload["title"],
+                json.dumps(document_payload),
+            )
+            if doc_id is not None:
+                for seq, block in enumerate(blocks):
+                    await connection.execute(
+                        """
+                        insert into public.note_blocks (
+                          workspace_id, note_document_id, sequence, block_type, content
+                        )
+                        values ($1::uuid, $2::uuid, $3, $4, $5::jsonb)
+                        """,
+                        lecture.workspace_id,
+                        str(doc_id),
+                        seq,
+                        str(block["type"]),
+                        json.dumps(block),
+                    )
+
+        if study_path.exists():
+            study = orjson.loads(study_path.read_bytes())
+            await connection.execute(
+                "delete from public.flashcards where lecture_id = $1::uuid",
+                lecture.lecture_id,
+            )
+            await connection.execute(
+                "delete from public.exercises where lecture_id = $1::uuid",
+                lecture.lecture_id,
+            )
+            for card in study.get("flashcards", []):
+                await connection.execute(
+                    """
+                    insert into public.flashcards (
+                      workspace_id, course_id, lecture_id, kind, front, back
+                    )
+                    values ($1::uuid, $2::uuid, $3::uuid, 'atomic', $4::jsonb, $5::jsonb)
+                    """,
+                    lecture.workspace_id,
+                    lecture.course_id,
+                    lecture.lecture_id,
+                    json.dumps({"text": str(card.get("front", ""))}),
+                    json.dumps({"text": str(card.get("back", ""))}),
+                )
+            for question in study.get("questions", []):
+                await connection.execute(
+                    """
+                    insert into public.exercises (
+                      workspace_id, course_id, lecture_id, kind, difficulty,
+                      prompt, hints, answer, validation
+                    )
+                    values (
+                      $1::uuid, $2::uuid, $3::uuid, 'explanation', 2,
+                      $4, '[]'::jsonb, $5, $6::jsonb
+                    )
+                    """,
+                    lecture.workspace_id,
+                    lecture.course_id,
+                    lecture.lecture_id,
+                    str(question.get("question", "")),
+                    str(question.get("answer", "")),
+                    json.dumps({"grounded": True}),
+                )
+
+        if clips_path.exists():
+            clips_data = orjson.loads(clips_path.read_bytes())
+            await connection.execute(
+                "delete from public.audio_clips where lecture_id = $1::uuid",
+                lecture.lecture_id,
+            )
+            for clip in clips_data.get("clips", []):
+                start_ms = int(clip.get("start_ms", 0))
+                end_ms = max(start_ms + 1, int(clip.get("end_ms", start_ms + 1000)))
+                label = str(clip.get("label", "Lecture moment"))
+                clip_file = clip.get("path")
+                if isinstance(clip_file, str) and Path(clip_file).is_file():
+                    checksum = hashlib.sha256(Path(clip_file).read_bytes()).hexdigest()
+                else:
+                    checksum = hashlib.sha256(
+                        f"{lecture.lecture_id}:{start_ms}:{end_ms}:{label}".encode()
+                    ).hexdigest()
+                await connection.execute(
+                    """
+                    insert into public.audio_clips (
+                      workspace_id, lecture_id, title, start_ms, end_ms,
+                      speaker_id, transcript, local_object_key, checksum
+                    )
+                    values (
+                      $1::uuid, $2::uuid, $3, $4, $5,
+                      $6::uuid, $7, $8, $9
+                    )
+                    """,
+                    lecture.workspace_id,
+                    lecture.lecture_id,
+                    label[:120],
+                    start_ms,
+                    end_ms,
+                    professor_speaker_id,
+                    label,
+                    clip_file if isinstance(clip_file, str) else None,
+                    checksum,
+                )
+
+        if embeddings_path.exists():
+            emb_data = orjson.loads(embeddings_path.read_bytes())
+            dimensions = int(emb_data.get("dimensions", 0))
+            provider_name = str(emb_data.get("provider", "demo"))
+            if dimensions == 1024:
+                await connection.execute(
+                    "delete from public.source_chunks where lecture_id = $1::uuid",
+                    lecture.lecture_id,
+                )
+                for entry in emb_data.get("entries", []):
+                    vector = entry.get("embedding", [])
+                    if not isinstance(vector, list) or len(vector) != 1024:
+                        continue
+                    ext_id = str(entry.get("external_id", ""))
+                    chunk_id = await connection.fetchval(
+                        """
+                        insert into public.source_chunks (
+                          workspace_id, course_id, lecture_id, transcript_segment_id,
+                          chunk_kind, content, source_locator, speaker_id
+                        )
+                        values (
+                          $1::uuid, $2::uuid, $3::uuid, $4::uuid,
+                          'transcript_turn', $5, $6::jsonb, $7::uuid
+                        )
+                        returning id::text
+                        """,
+                        lecture.workspace_id,
+                        lecture.course_id,
+                        lecture.lecture_id,
+                        segment_ids.get(ext_id),
+                        str(entry.get("text", "")),
+                        json.dumps({"external_id": ext_id}),
+                        professor_speaker_id,
+                    )
+                    if chunk_id is not None:
+                        vector_literal = "[" + ",".join(f"{float(v):.6f}" for v in vector) + "]"
+                        await connection.execute(
+                            """
+                            insert into public.embeddings (
+                              workspace_id, source_chunk_id, model, dimensions, embedding
+                            )
+                            values ($1::uuid, $2::uuid, $3, 1024, $4::vector)
+                            """,
+                            lecture.workspace_id,
+                            str(chunk_id),
+                            provider_name,
+                            vector_literal,
+                        )
 
 
 async def run_queue_worker() -> None:
@@ -388,8 +673,14 @@ async def process_queue_message(
                 failed_result = result
                 break
 
-        await persist_transcript(connection, lecture)
+        segment_ids, professor_speaker_id = await persist_transcript(connection, lecture)
         if failed_result is None:
+            await persist_derived_artifacts(
+                connection,
+                lecture,
+                segment_ids=segment_ids,
+                professor_speaker_id=professor_speaker_id,
+            )
             await connection.execute(
                 """
                 update public.processing_runs

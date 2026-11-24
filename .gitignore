@@ -6,6 +6,7 @@ coverage/
 .vercel/
 .codex-runtime/
 .tmp/
+.data/
 .env
 .env.local
 .env.*.local
@@ -23,5 +24,3 @@ services/worker/.cache/
 *.log
 .DS_Store
 Thumbs.db
-
-.vercel

@@ -1,0 +1,160 @@
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import {
+  createInitialSeedData,
+  type StoredLectureRecord,
+  type StoredSourceAsset,
+  type WorkspaceStoreData,
+} from "./seed-data";
+
+function findRepoRoot(): string {
+  const cwd = process.cwd();
+  if (existsSync(path.join(cwd, "pnpm-workspace.yaml"))) {
+    return cwd;
+  }
+  const twoUp = path.resolve(cwd, "../..");
+  if (existsSync(path.join(twoUp, "pnpm-workspace.yaml"))) {
+    return twoUp;
+  }
+  return cwd;
+}
+
+export function getDataDir(): string {
+  if (process.env.NOTE_KB_DATA_DIR) {
+    return path.resolve(process.env.NOTE_KB_DATA_DIR);
+  }
+  if (process.env.VERCEL) {
+    return path.join(os.tmpdir(), "note-kb-data");
+  }
+  return path.join(findRepoRoot(), ".data");
+}
+
+function getDbFilePath(): string {
+  return path.join(getDataDir(), "workspace.json");
+}
+
+export function getLectureMediaDir(lectureId: string): string {
+  return path.join(getDataDir(), "media", lectureId);
+}
+
+let writeChain: Promise<unknown> = Promise.resolve();
+let memoryFallbackStore: WorkspaceStoreData | null = null;
+
+function serializeWrite<T>(task: () => Promise<T>): Promise<T> {
+  const next = writeChain.then(task, task);
+  writeChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+export async function readStore(): Promise<WorkspaceStoreData> {
+  const dbPath = getDbFilePath();
+  if (!existsSync(dbPath)) {
+    const initial = memoryFallbackStore ?? createInitialSeedData();
+    try {
+      await mkdir(path.dirname(dbPath), { recursive: true });
+      await writeStoreDirect(dbPath, initial);
+    } catch {
+      memoryFallbackStore = initial;
+    }
+    return initial;
+  }
+
+  const raw = await readFile(dbPath, "utf8");
+  return JSON.parse(raw) as WorkspaceStoreData;
+}
+
+async function writeStoreDirect(dbPath: string, data: WorkspaceStoreData): Promise<void> {
+  await mkdir(path.dirname(dbPath), { recursive: true });
+  const tempPath = `${dbPath}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(tempPath, JSON.stringify(data, null, 2), "utf8");
+  await rename(tempPath, dbPath);
+}
+
+export async function mutateStore<T>(
+  mutator: (draft: WorkspaceStoreData) => T | Promise<T>,
+): Promise<T> {
+  return serializeWrite(async () => {
+    const current = await readStore();
+    const result = await mutator(current);
+    try {
+      await writeStoreDirect(getDbFilePath(), current);
+    } catch {
+      memoryFallbackStore = current;
+    }
+    return result;
+  });
+}
+
+export async function saveLocalMediaAsset(params: {
+  lectureId: string;
+  assetId: string;
+  fileName: string;
+  mimeType: string;
+  bytes: Uint8Array;
+  sha256: string;
+}): Promise<StoredSourceAsset> {
+  const safeName = params.fileName.replace(/[^a-zA-Z0-9._-]+/g, "-");
+  const mediaDir = getLectureMediaDir(params.lectureId);
+  await mkdir(mediaDir, { recursive: true });
+  const filePath = path.join(mediaDir, `${params.assetId}-${safeName}`);
+  await writeFile(filePath, params.bytes);
+
+  const lower = safeName.toLowerCase();
+  const kind: StoredSourceAsset["kind"] =
+    params.mimeType.startsWith("video/")
+      ? "video"
+      : params.mimeType.startsWith("audio/") ||
+          /\.(opus|ogg|mp3|wav|m4a|webm|aac|flac)$/.test(lower)
+        ? "audio"
+        : /\.(vtt|srt|txt|md)$/.test(lower) || params.mimeType.startsWith("text/")
+          ? "transcript"
+          : "document";
+
+  const publicUrl =
+    kind === "audio" || kind === "video"
+      ? `/api/v1/lectures/${params.lectureId}/audio?assetId=${params.assetId}`
+      : null;
+
+  return {
+    id: params.assetId,
+    lectureId: params.lectureId,
+    kind,
+    fileName: params.fileName,
+    mimeType: params.mimeType || "application/octet-stream",
+    byteSize: params.bytes.byteLength,
+    sha256: params.sha256,
+    localFilePath: filePath,
+    publicUrl,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export async function removeLectureMediaDir(lectureId: string): Promise<void> {
+  const dir = getLectureMediaDir(lectureId);
+  if (existsSync(dir)) {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+export function toLectureSummary(record: StoredLectureRecord) {
+  return {
+    id: record.id,
+    courseId: record.courseId,
+    title: record.title,
+    occurredAt: record.occurredAt,
+    durationMs: Math.max(1, record.durationMs),
+    status: record.status,
+    processingProgress: record.processingProgress,
+    professorLabel: record.professorLabel,
+    professorConfidence: record.professorConfidence,
+    topicLabels: record.topicLabels,
+    audioUrl: record.audioUrl ?? null,
+    transcriptSegmentCount: record.transcriptSegmentCount ?? 0,
+  };
+}

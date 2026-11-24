@@ -1,4 +1,9 @@
 import { NextResponse } from "next/server";
+
+import {
+  isSupabaseCloudMode,
+  storeUploadedFileForLecture,
+} from "@/lib/repository";
 import { createClient } from "@/utils/supabase/server";
 
 export async function POST(
@@ -6,6 +11,44 @@ export async function POST(
   context: { params: Promise<{ lectureId: string }> },
 ) {
   const { lectureId } = await context.params;
+  const contentType = request.headers.get("content-type") ?? "";
+
+  // Direct multipart upload (used in local persistence mode for recorded & uploaded media/transcripts)
+  if (contentType.includes("multipart/form-data")) {
+    const formData = await request.formData();
+    const file = formData.get("file");
+    if (!(file instanceof File)) {
+      return NextResponse.json({ error: "Expected a file field" }, { status: 400 });
+    }
+    const arrayBuffer = await file.arrayBuffer();
+    try {
+      const saved = await storeUploadedFileForLecture({
+        lectureId,
+        fileName: file.name || "recording.webm",
+        mimeType: file.type || "application/octet-stream",
+        bytes: new Uint8Array(arrayBuffer),
+      });
+      return NextResponse.json(
+        {
+          data: {
+            mode: "local",
+            assetId: saved.assetId,
+            audioUrl: saved.audioUrl,
+            fileName: file.name,
+            byteSize: arrayBuffer.byteLength,
+          },
+        },
+        { status: 201 },
+      );
+    } catch (err) {
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : "Upload failed" },
+        { status: 404 },
+      );
+    }
+  }
+
+  // Signed upload handshake (Supabase Storage cloud mode)
   const body = (await request.json()) as {
     workspaceId?: string;
     fileName?: string;
@@ -25,16 +68,13 @@ export async function POST(
 
   const safeFileName = body.fileName.replace(/[^a-zA-Z0-9._-]+/g, "-");
   const objectPath = `${body.workspaceId}/${lectureId}/${crypto.randomUUID()}-${safeFileName}`;
-  if (process.env.DEMO_MODE !== "false") {
+
+  if (!isSupabaseCloudMode()) {
     return NextResponse.json({
       data: {
-        mode: "demo",
-        bucket: "raw-audio-temp",
+        mode: "local",
+        uploadEndpoint: `/api/v1/lectures/${lectureId}/uploads`,
         objectPath,
-        uploadUrl: null,
-        expiresInSeconds: 3600,
-        message:
-          "Demo mode validates the upload contract without sending the source to cloud storage.",
       },
     });
   }
@@ -77,8 +117,8 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ lectureId: string }> },
 ) {
-  if (process.env.DEMO_MODE !== "false") {
-    return NextResponse.json({ error: "Live uploads are disabled" }, { status: 400 });
+  if (!isSupabaseCloudMode()) {
+    return NextResponse.json({ error: "Cloud upload completion requires Supabase mode" }, { status: 400 });
   }
   const { lectureId } = await context.params;
   const body = (await request.json()) as {
