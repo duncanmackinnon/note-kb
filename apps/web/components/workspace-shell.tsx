@@ -47,6 +47,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import { ConceptGraphView } from "@/components/concept-graph-view";
@@ -78,6 +79,20 @@ const ZOOM_OPTIONS: Array<{ value: SemanticZoomLevel; label: string }> = [
   { value: "deep", label: "Deep Evidence" },
 ];
 
+function subscribeMobileViewport(onStoreChange: () => void) {
+  const mql = window.matchMedia("(max-width: 900px)");
+  mql.addEventListener("change", onStoreChange);
+  return () => mql.removeEventListener("change", onStoreChange);
+}
+
+function getMobileViewportSnapshot() {
+  return window.matchMedia("(max-width: 900px)").matches;
+}
+
+function getServerMobileViewportSnapshot() {
+  return false;
+}
+
 export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
   const [courses, setCourses] = useState<Course[]>(initialData.courses);
   const [lectures, setLectures] = useState<LectureSummary[]>(initialData.lectures);
@@ -89,7 +104,21 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
     initialData.activeLectureDetail,
   );
 
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const isMobileViewport = useSyncExternalStore(
+    subscribeMobileViewport,
+    getMobileViewportSnapshot,
+    getServerMobileViewportSnapshot,
+  );
+  const [sidebarOverride, setSidebarOverride] = useState<boolean | null>(null);
+  const sidebarOpen = sidebarOverride ?? !isMobileViewport;
+  const setSidebarOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setSidebarOverride((prev) =>
+        typeof next === "function" ? next(prev ?? !isMobileViewport) : next,
+      );
+    },
+    [isMobileViewport],
+  );
   const [viewMode, setViewMode] = useState<WorkspaceViewMode>("split_notes");
   const [zoomLevel, setZoomLevel] = useState<SemanticZoomLevel>("standard");
   const [queryOpen, setQueryOpen] = useState(false);
@@ -269,6 +298,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
       stopClipPlayback();
       if (audioRef.current) {
         audioRef.current.pause();
+        audioRef.current.currentTime = 0;
       }
       setIsPlaying(false);
       setCurrentTimeMs(0);
@@ -277,6 +307,9 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
       setSelectedSegmentId(null);
       setActiveLectureId(lectureId);
       setLoadingLecture(true);
+      if (typeof window !== "undefined" && window.innerWidth < 900) {
+        setSidebarOpen(false);
+      }
 
       try {
         const res = await fetch(`/api/v1/lectures/${lectureId}`);
@@ -303,7 +336,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
         setLoadingLecture(false);
       }
     },
-    [stopClipPlayback, syncLectureSummaryFromBundle],
+    [setSidebarOpen, stopClipPlayback, syncLectureSummaryFromBundle],
   );
 
   // Clean up recording streams on unmount
@@ -830,6 +863,14 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
       />
 
       {/* Left Course & Lecture Sidebar */}
+      {sidebarOpen && (
+        <button
+          type="button"
+          className="nb-sidebar-backdrop"
+          aria-label="Close sidebar"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
       {sidebarOpen && (
         <aside className="nb-sidebar" aria-label="Courses and lectures">
           <div className="nb-brand-row">

@@ -963,29 +963,30 @@ pre {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 6px 16px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 6px 14px;
   border-top: 1px solid var(--border);
   background: var(--bg-panel);
-  overflow-x: auto;
 }
 
 .view-mode-tabs {
   display: flex;
   align-items: center;
-  gap: 3px;
+  flex-wrap: wrap;
+  gap: 2px;
 }
 
 .view-tab {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
+  gap: 5px;
+  padding: 4px 8px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -2538,9 +2539,22 @@ pre {
   }
 }
 
-@media (max-width: 820px) {
+.nb-sidebar-backdrop {
+  display: none;
+}
+
+@media (max-width: 900px) {
   .nb-shell {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .nb-sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 25;
+    border: none;
+    background: rgba(24, 29, 39, 0.36);
   }
 
   .nb-sidebar {
