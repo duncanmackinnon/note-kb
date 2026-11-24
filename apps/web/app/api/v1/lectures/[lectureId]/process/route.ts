@@ -2,7 +2,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NextResponse } from "next/server";
 
-import { demoLecture } from "@/lib/demo-data";
+import {
+  getLectureDetailBundle,
+  isSupabaseCloudMode,
+  triggerLectureProcessing,
+} from "@/lib/repository";
 import { createAdminClient } from "@/utils/supabase/admin";
 import { createClient } from "@/utils/supabase/server";
 
@@ -11,7 +15,8 @@ export async function POST(
   context: { params: Promise<{ lectureId: string }> },
 ) {
   const { lectureId } = await context.params;
-  if (process.env.DEMO_MODE === "false") {
+
+  if (isSupabaseCloudMode()) {
     const supabase = await createClient();
     const {
       data: { user },
@@ -70,39 +75,28 @@ export async function POST(
       return NextResponse.json({ error: signedSourceError.message }, { status: 500 });
     }
 
-    let run: { id: string };
-    if (existingRun) {
-      const { data: retriedRun, error: retryError } = await admin
-        .from("processing_runs")
-        .update({
-          status: "queued",
-          current_stage: null,
-          completed_at: null,
-          error: null,
-        })
-        .eq("id", existingRun.id)
-        .select("id")
-        .single();
-      if (retryError) {
-        return NextResponse.json({ error: retryError.message }, { status: 500 });
-      }
-      run = retriedRun;
-    } else {
-      const { data: createdRun, error: runError } = await admin
-        .from("processing_runs")
-        .insert({
+    const { data: createdRun, error: runError } = await admin
+      .from("processing_runs")
+      .upsert(
+        {
           workspace_id: lecture.workspace_id,
           lecture_id: lectureId,
           workflow_version: "pipeline-v1",
           status: "queued",
+          current_stage: null,
+          completed_at: null,
+          error: null,
           idempotency_key: idempotencyKey,
-        })
-        .select("id")
-        .single();
-      if (runError) {
-        return NextResponse.json({ error: runError.message }, { status: 500 });
-      }
-      run = createdRun;
+        },
+        { onConflict: "idempotency_key" },
+      )
+      .select("id")
+      .single();
+    if (runError || !createdRun) {
+      return NextResponse.json(
+        { error: runError?.message ?? "Failed to create processing run" },
+        { status: 500 },
+      );
     }
 
     const { error: queueError } = await admin.rpc("enqueue_lecture_processing", {
@@ -110,10 +104,10 @@ export async function POST(
         workspace_id: lecture.workspace_id,
         course_id: lecture.course_id,
         lecture_id: lectureId,
-        processing_run_id: run.id,
+        processing_run_id: createdRun.id,
         source_download_url: signedSource.signedUrl,
         source_file_name: asset.file_name,
-        work_dir: join(tmpdir(), "note-kb-worker", lectureId, run.id),
+        work_dir: join(tmpdir(), "note-kb-worker", lectureId, createdRun.id),
         language: "en",
         vocabulary: [],
       },
@@ -122,7 +116,7 @@ export async function POST(
       await admin
         .from("processing_runs")
         .update({ status: "failed", error: { message: queueError.message } })
-        .eq("id", run.id);
+        .eq("id", createdRun.id);
       return NextResponse.json({ error: queueError.message }, { status: 500 });
     }
     await admin
@@ -133,7 +127,7 @@ export async function POST(
     return NextResponse.json(
       {
         data: {
-          runId: run.id,
+          runId: createdRun.id,
           taskQueue: "lecture_processing",
           status: "queued",
           idempotentReplay: false,
@@ -143,19 +137,28 @@ export async function POST(
     );
   }
 
-  if (lectureId !== demoLecture.id) {
-    return NextResponse.json({ error: "Lecture not found" }, { status: 404 });
-  }
-  return NextResponse.json(
-    {
+  try {
+    const result = await triggerLectureProcessing(lectureId);
+    if (result.status === "failed") {
+      return NextResponse.json(
+        { error: result.error ?? "Processing failed", data: result },
+        { status: 400 },
+      );
+    }
+    const bundle = await getLectureDetailBundle(lectureId);
+    return NextResponse.json({
       data: {
-        runId: "run-demo-gradient-descent",
-        workflowId: `lecture:${lectureId}:v1`,
-        taskQueue: "lecture-processing",
-        status: "completed",
-        idempotentReplay: true,
+        status: result.status,
+        segmentCount: result.segmentCount,
+        clipCount: result.clipCount,
+        conceptCount: result.conceptCount,
+        bundle,
       },
-    },
-    { status: 202 },
-  );
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Lecture not found" },
+      { status: 404 },
+    );
+  }
 }

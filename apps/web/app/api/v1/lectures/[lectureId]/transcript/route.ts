@@ -7,8 +7,8 @@ export async function GET(
   context: { params: Promise<{ lectureId: string }> },
 ) {
   const { lectureId } = await context.params;
-  const url = new URL(request.url);
-  const view = transcriptViewSchema.catch("focused").parse(url.searchParams.get("view"));
+  const { searchParams } = new URL(request.url);
+  const view = transcriptViewSchema.catch("focused").parse(searchParams.get("view"));
   const transcript = await getTranscript(lectureId, view);
   if (!transcript) {
     return NextResponse.json({ error: "Lecture not found" }, { status: 404 });

@@ -78,14 +78,17 @@ class DemoLanguageModelProvider:
 
 class DemoEmbeddingProvider:
     name = "demo"
-    dimensions = 1536
+    dimensions = 1024
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         return [self._embed_one(text) for text in texts]
 
     def _embed_one(self, text: str) -> list[float]:
         digest = hashlib.sha256(text.encode("utf-8")).digest()
-        values = [((digest[index % len(digest)] / 255) * 2) - 1 for index in range(1536)]
+        values = [
+            ((digest[index % len(digest)] / 255) * 2) - 1
+            for index in range(self.dimensions)
+        ]
         magnitude = math.sqrt(sum(value * value for value in values))
         return [value / magnitude for value in values]
 

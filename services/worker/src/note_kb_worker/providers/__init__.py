@@ -11,6 +11,7 @@ from note_kb_worker.providers.demo import (
     DemoRerankProvider,
     DemoSpeechProvider,
 )
+from note_kb_worker.providers.gemini import GeminiLanguageModelProvider
 from note_kb_worker.providers.openai import OpenAILanguageModelProvider
 from note_kb_worker.providers.registry import build_registry
 from note_kb_worker.providers.soniox import SonioxSpeechProvider
@@ -22,6 +23,7 @@ __all__ = [
     "DemoRerankProvider",
     "DemoSpeechProvider",
     "EmbeddingProvider",
+    "GeminiLanguageModelProvider",
     "LanguageModelProvider",
     "OpenAILanguageModelProvider",
     "ProviderRegistry",

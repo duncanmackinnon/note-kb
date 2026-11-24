@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     mistral_api_key: str | None = None
     huggingface_token: str | None = None
     google_generative_ai_api_key: str | None = None
+    gemini_api_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    gemini_model: str = "gemini-2.5-flash"
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
     openai_api_base_url: str = "https://api.openai.com/v1"
