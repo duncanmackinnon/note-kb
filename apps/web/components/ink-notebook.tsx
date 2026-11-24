@@ -2,14 +2,30 @@
 
 import type {
   AudioClipManifest,
-  InkEvidenceAnchor,
+  InkPage,
   InkPoint,
   InkStroke,
   InkTool,
   NoteDocument,
+  PaperTemplate,
   TranscriptSegment,
 } from "@note-kb/contracts";
-import React from "react";
+import { formatTimestamp } from "@note-kb/note-schema";
+import {
+  Download,
+  Eraser,
+  Highlighter,
+  MousePointerClick,
+  PenLine,
+  Plus,
+  Redo2,
+  RotateCcw,
+  Trash2,
+  Undo2,
+  Volume2,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
@@ -20,646 +36,792 @@ import {
 } from "react";
 
 import { createBrowserId } from "@/lib/browser-id";
-import { buildInkEvidenceAnchors, summarizeInkAnchors } from "@/lib/ink-linking";
-
-type InkNotebookProps = {
-  storageKey: string;
-  title?: string;
-  description?: string;
-  compact?: boolean;
-  className?: string;
-  linkContext?: InkLinkContext;
-};
+import {
+  buildInkEvidenceAnchors,
+  findHitStroke,
+  summarizeInkAnchors,
+} from "@/lib/ink-linking";
 
 export type InkLinkContext = {
   lectureDurationMs?: number;
-  activeRecording?: {
-    id: string;
-    label: string;
-    elapsedMs: number;
-  };
-  notes?: Pick<NoteDocument, "blocks">;
+  currentTimeMs?: number;
+  isAudioActive?: boolean;
+  notes?: Pick<NoteDocument, "blocks"> | null;
   transcript?: TranscriptSegment[];
   clips?: AudioClipManifest[];
+  onSeekAudioMs?: (timestampMs: number) => void;
   onOpenNoteBlock?: (blockId: string) => void;
   onOpenTranscriptSegment?: (segmentId: string) => void;
-  onPlayClip?: (clip: AudioClipManifest) => void | Promise<void>;
+  onPlayClip?: (clip: AudioClipManifest) => void;
 };
 
-const defaultPenColor = "#243b69";
-const penColors = [defaultPenColor, "#12151f", "#7a315f"];
+type InkNotebookProps = {
+  lectureId: string;
+  workspaceId: string;
+  initialPages: InkPage[];
+  linkContext?: InkLinkContext;
+  onPagesChange?: (pages: InkPage[]) => void;
+};
+
+const PAGE_WIDTH = 816;
+const PAGE_HEIGHT = 1056;
+
+const PEN_COLORS = [
+  { value: "#1e3a8a", label: "Navy ink" },
+  { value: "#18181b", label: "Carbon black" },
+  { value: "#9f1239", label: "Crimson" },
+  { value: "#14532d", label: "Forest green" },
+];
+
+const HIGHLIGHTER_COLORS = [
+  { value: "#facc15", label: "Amber highlighter" },
+  { value: "#38bdf8", label: "Sky highlighter" },
+  { value: "#4ade80", label: "Mint highlighter" },
+];
+
+const STROKE_WIDTHS = [
+  { value: 1.8, label: "Fine" },
+  { value: 2.8, label: "Medium" },
+  { value: 4.4, label: "Bold" },
+];
 
 export function InkNotebook({
-  storageKey,
-  title = "Traditional ink notebook",
-  description = "Write with a stylus, touch, or mouse. Ink is saved locally in this browser.",
-  compact = false,
-  className,
+  lectureId,
+  workspaceId,
+  initialPages,
   linkContext,
+  onPagesChange,
 }: InkNotebookProps) {
+  const [pages, setPages] = useState<InkPage[]>(() =>
+    initialPages.length > 0
+      ? initialPages
+      : [
+          {
+            id: `ink-page-${lectureId}-1`,
+            workspaceId,
+            lectureId,
+            pageNumber: 1,
+            paperTemplate: "cornell",
+            strokes: [],
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+  );
+  const [activePageIndex, setActivePageIndex] = useState(0);
+  const [tool, setTool] = useState<InkTool>("pen");
+  const [penColor, setPenColor] = useState(PEN_COLORS[0]!.value);
+  const [highlighterColor, setHighlighterColor] = useState(HIGHLIGHTER_COLORS[0]!.value);
+  const [penWidth, setPenWidth] = useState(2.6);
+  const [zoom, setZoom] = useState(1);
+  const [saveState, setSaveState] = useState<"saved" | "saving" | "local">("saved");
+  const [selectedStrokeId, setSelectedStrokeId] = useState<string | null>(null);
+  const [redoByPage, setRedoByPage] = useState<Record<string, InkStroke[]>>({});
+
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const activeStrokeRef = useRef<InkStroke | null>(null);
-  const [strokes, setStrokes] = useState<InkStroke[]>([]);
-  const strokesRef = useRef<InkStroke[]>([]);
-  const [tool, setTool] = useState<InkTool>("pen");
-  const [color, setColor] = useState(defaultPenColor);
-  const [status, setStatus] = useState("Ready for stylus input.");
-  const linkedStrokeCount = useMemo(
-    () => strokes.filter((stroke) => stroke.anchors.length > 0).length,
-    [strokes],
+  const strokeStartWallMsRef = useRef<number>(0);
+  const isPointerDownRef = useRef(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const currentPage = pages[activePageIndex] ?? pages[0]!;
+  const selectedStroke = useMemo(
+    () => currentPage.strokes.find((s) => s.id === selectedStrokeId) ?? null,
+    [currentPage.strokes, selectedStrokeId],
   );
-  const anchorSummary = useMemo(() => summarizeInkAnchors(strokes), [strokes]);
+  const anchorSummary = useMemo(
+    () => summarizeInkAnchors(currentPage.strokes),
+    [currentPage.strokes],
+  );
 
-  function buildAnchorsForY(y: number): InkEvidenceAnchor[] {
-    if (!linkContext) return [];
-    const anchors = buildInkEvidenceAnchors({
-      y,
-      ...(linkContext.activeRecording
-        ? { timestampMs: linkContext.activeRecording.elapsedMs }
-        : {}),
-      ...(linkContext.lectureDurationMs !== undefined
-        ? { lectureDurationMs: linkContext.lectureDurationMs }
-        : {}),
-      ...(linkContext.notes ? { notes: linkContext.notes } : {}),
-      transcript: linkContext.transcript ?? [],
-      clips: linkContext.clips ?? [],
-    });
-    if (!linkContext.activeRecording) return anchors;
+  const persistPages = useCallback(
+    (nextPages: InkPage[]) => {
+      onPagesChange?.(nextPages);
+      try {
+        window.localStorage.setItem(`note-kb:ink:${lectureId}`, JSON.stringify(nextPages));
+      } catch {
+        // Ignore storage quota errors
+      }
+      setSaveState("saving");
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(async () => {
+        try {
+          const response = await fetch(`/api/v1/lectures/${lectureId}/ink`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pages: nextPages }),
+          });
+          setSaveState(response.ok ? "saved" : "local");
+        } catch {
+          setSaveState("local");
+        }
+      }, 450);
+    },
+    [lectureId, onPagesChange],
+  );
 
-    return [
-      ...anchors,
-      {
-        id: `audio:${linkContext.activeRecording.id}:${Math.max(
-          0,
-          Math.floor(linkContext.activeRecording.elapsedMs / 1000),
-        )}`,
-        kind: "audio_clip",
-        targetId: linkContext.activeRecording.id,
-        label: `${linkContext.activeRecording.label} · ${formatTimestamp(
-          linkContext.activeRecording.elapsedMs,
-        )}`,
-        confidence: 0.95,
-        linkMethod: "time_proximity",
-        startMs: Math.max(0, linkContext.activeRecording.elapsedMs - 2500),
-        endMs: linkContext.activeRecording.elapsedMs + 2500,
-        quote: "Captured while this stroke was written.",
-      },
-    ];
-  }
-
-  const redraw = useCallback(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const context = canvas.getContext("2d");
-    if (!context) return;
-
-    const pixelRatio = window.devicePixelRatio || 1;
-    const width = canvas.clientWidth;
-    const height = canvas.clientHeight;
-
-    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-    drawNotebookPage(context, width, height);
-    for (const stroke of strokesRef.current) drawStroke(context, stroke, width, height);
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    };
   }, []);
 
-  useEffect(() => {
-    const loadHandle = window.setTimeout(() => {
-      const storedStrokes = readStoredStrokes(storageKey);
-      strokesRef.current = storedStrokes;
-      setStrokes(storedStrokes);
-      redraw();
-    }, 0);
-    return () => window.clearTimeout(loadHandle);
-  }, [redraw, storageKey]);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const resize = () => {
-      const pixelRatio = window.devicePixelRatio || 1;
-      const bounds = canvas.getBoundingClientRect();
-      const nextWidth = Math.max(320, Math.floor(bounds.width * pixelRatio));
-      const nextHeight = Math.max(260, Math.floor(bounds.height * pixelRatio));
-
-      if (canvas.width !== nextWidth) canvas.width = nextWidth;
-      if (canvas.height !== nextHeight) canvas.height = nextHeight;
-      redraw();
-    };
-
-    const observer = new ResizeObserver(resize);
-    observer.observe(canvas);
-    resize();
-
-    return () => observer.disconnect();
-  }, [redraw]);
-
-  const commitStrokes = useCallback(
-    (nextStrokes: InkStroke[], nextStatus: string) => {
-      strokesRef.current = nextStrokes;
-      setStrokes(nextStrokes);
-      redraw();
-
-      try {
-        window.localStorage.setItem(storageKey, JSON.stringify(nextStrokes));
-        setStatus(nextStatus);
-      } catch {
-        setStatus("Ink was captured, but browser storage is full or unavailable.");
+  const renderCanvas = useCallback(
+    (page: InkPage, inFlight: InkStroke | null, highlightedId: string | null) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2.5) : 1;
+      const pixelW = Math.round(PAGE_WIDTH * zoom * dpr);
+      const pixelH = Math.round(PAGE_HEIGHT * zoom * dpr);
+      if (canvas.width !== pixelW || canvas.height !== pixelH) {
+        canvas.width = pixelW;
+        canvas.height = pixelH;
       }
+
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.save();
+      ctx.scale(zoom * dpr, zoom * dpr);
+
+      // Paper sheet background
+      ctx.fillStyle = "#fdfcf9";
+      ctx.fillRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
+
+      drawPaperTemplate(ctx, page.paperTemplate);
+
+      const allStrokes = inFlight ? [...page.strokes, inFlight] : page.strokes;
+
+      // Render highlighters beneath pen ink so handwriting remains sharp
+      const highlighters = allStrokes.filter((s) => s.tool === "highlighter");
+      const pens = allStrokes.filter((s) => s.tool !== "highlighter");
+
+      for (const stroke of highlighters) {
+        drawSmoothStroke(ctx, stroke, stroke.id === highlightedId);
+      }
+      for (const stroke of pens) {
+        drawSmoothStroke(ctx, stroke, stroke.id === highlightedId);
+      }
+
+      // Draw subtle timestamp pins in the left margin for time-anchored strokes
+      const shownBuckets = new Set<number>();
+      for (const stroke of page.strokes) {
+        if (typeof stroke.lectureTimestampMs !== "number" || stroke.points.length === 0) continue;
+        const avgY =
+          stroke.points.reduce((sum, p) => sum + p.y, 0) / stroke.points.length;
+        const rowBucket = Math.round((avgY * PAGE_HEIGHT) / 28);
+        if (shownBuckets.has(rowBucket)) continue;
+        shownBuckets.add(rowBucket);
+
+        const badgeY = Math.max(24, Math.min(PAGE_HEIGHT - 16, avgY * PAGE_HEIGHT));
+        ctx.save();
+        ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.fillStyle = stroke.id === highlightedId ? "#1d4ed8" : "#64748b";
+        ctx.fillText(formatTimestamp(stroke.lectureTimestampMs), 12, badgeY + 3);
+        ctx.restore();
+      }
+
+      ctx.restore();
     },
-    [redraw, storageKey],
+    [zoom],
   );
 
-  function beginStroke(event: ReactPointerEvent<HTMLCanvasElement>) {
-    event.preventDefault();
-    const canvas = event.currentTarget;
-    canvas.setPointerCapture(event.pointerId);
+  useEffect(() => {
+    renderCanvas(currentPage, activeStrokeRef.current, selectedStrokeId);
+  }, [currentPage, renderCanvas, selectedStrokeId]);
 
-    const firstPoint = pointerToPoint(event);
-    const stroke: InkStroke = {
-      id: createBrowserId("ink-stroke"),
-      tool,
-      color: tool === "highlighter" ? "#f4cc54" : color,
-      width: tool === "highlighter" ? 18 : 2.8,
-      points: [firstPoint],
-      createdAt: new Date().toISOString(),
-      anchors: buildAnchorsForY(firstPoint.y),
+  function updateCurrentPage(updater: (page: InkPage) => InkPage) {
+    setPages((prev) => {
+      const next = prev.map((p, idx) =>
+        idx === activePageIndex ? { ...updater(p), updatedAt: new Date().toISOString() } : p,
+      );
+      persistPages(next);
+      return next;
+    });
+  }
+
+  function normalizedPointFromEvent(event: ReactPointerEvent<HTMLCanvasElement>): InkPoint {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (event.clientX - rect.left) / Math.max(1, rect.width)));
+    const y = Math.max(0, Math.min(1, (event.clientY - rect.top) / Math.max(1, rect.height)));
+    const pressure =
+      event.pointerType === "pen"
+        ? Math.max(0.15, Math.min(1, event.pressure || 0.55))
+        : 0.55;
+    return {
+      x,
+      y,
+      pressure,
+      tOffsetMs: Math.max(0, Math.round(performance.now() - strokeStartWallMsRef.current)),
     };
-
-    activeStrokeRef.current = stroke;
-    strokesRef.current = [...strokesRef.current, stroke];
-    setStatus(event.pointerType === "pen" ? "Stylus input active." : "Ink input active.");
-    redraw();
   }
 
-  function continueStroke(event: ReactPointerEvent<HTMLCanvasElement>) {
-    const stroke = activeStrokeRef.current;
-    if (!stroke) return;
-
-    event.preventDefault();
-    stroke.points.push(pointerToPoint(event));
-    redraw();
-  }
-
-  function endStroke(event: ReactPointerEvent<HTMLCanvasElement>) {
-    if (!activeStrokeRef.current) return;
-    event.preventDefault();
-    const anchorCount = activeStrokeRef.current.anchors.length;
-    activeStrokeRef.current = null;
-    commitStrokes(
-      [...strokesRef.current],
-      anchorCount
-        ? `Saved locally with ${anchorCount} evidence ${anchorCount === 1 ? "link" : "links"}.`
-        : "Saved locally.",
-    );
-  }
-
-  function undoStroke() {
-    commitStrokes(strokesRef.current.slice(0, -1), "Last stroke removed.");
-  }
-
-  function clearPage() {
-    commitStrokes([], "Page cleared.");
-  }
-
-  function relinkStrokes() {
-    if (!linkContext) return;
-    const nextStrokes = strokesRef.current.map((stroke) => ({
-      ...stroke,
-      anchors: buildAnchorsForY(strokeCenterY(stroke)),
+  function eraseAtPoint(pt: InkPoint) {
+    const hit = findHitStroke(currentPage.strokes, pt.x, pt.y, 0.018);
+    if (!hit) return;
+    if (selectedStrokeId === hit.id) setSelectedStrokeId(null);
+    updateCurrentPage((page) => ({
+      ...page,
+      strokes: page.strokes.filter((s) => s.id !== hit.id),
     }));
-    const nextLinkedStrokeCount = nextStrokes.filter((stroke) => stroke.anchors.length > 0).length;
-    commitStrokes(
-      nextStrokes,
-      `Relinked ${nextLinkedStrokeCount} ${nextLinkedStrokeCount === 1 ? "stroke" : "strokes"} to lecture evidence.`,
-    );
   }
 
-  function exportPng() {
+  function handlePointerDown(event: ReactPointerEvent<HTMLCanvasElement>) {
+    if (event.button !== 0 && event.pointerType === "mouse") return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    isPointerDownRef.current = true;
+    strokeStartWallMsRef.current = performance.now();
+    const point = normalizedPointFromEvent(event);
+
+    if (tool === "select") {
+      const hit = findHitStroke(currentPage.strokes, point.x, point.y, 0.022);
+      setSelectedStrokeId(hit?.id ?? null);
+      if (hit && typeof hit.lectureTimestampMs === "number") {
+        linkContext?.onSeekAudioMs?.(hit.lectureTimestampMs);
+      }
+      isPointerDownRef.current = false;
+      return;
+    }
+
+    if (tool === "eraser") {
+      eraseAtPoint(point);
+      return;
+    }
+
+    const liveMs =
+      linkContext?.isAudioActive && typeof linkContext.currentTimeMs === "number"
+        ? Math.max(0, Math.round(linkContext.currentTimeMs))
+        : typeof linkContext?.currentTimeMs === "number" && linkContext.currentTimeMs > 0
+          ? Math.round(linkContext.currentTimeMs)
+          : null;
+
+    const stroke: InkStroke = {
+      id: createBrowserId("stroke"),
+      tool,
+      color: tool === "highlighter" ? highlighterColor : penColor,
+      width: tool === "highlighter" ? 16 : penWidth,
+      points: [point],
+      createdAt: new Date().toISOString(),
+      lectureTimestampMs: liveMs,
+      anchors: [],
+    };
+    activeStrokeRef.current = stroke;
+    renderCanvas(currentPage, stroke, selectedStrokeId);
+  }
+
+  function handlePointerMove(event: ReactPointerEvent<HTMLCanvasElement>) {
+    if (!isPointerDownRef.current) return;
+    const point = normalizedPointFromEvent(event);
+
+    if (tool === "eraser") {
+      eraseAtPoint(point);
+      return;
+    }
+
+    const active = activeStrokeRef.current;
+    if (!active) return;
+    const prev = active.points.at(-1);
+    if (prev && Math.hypot(point.x - prev.x, point.y - prev.y) < 0.0012) {
+      return;
+    }
+    active.points.push(point);
+    renderCanvas(currentPage, active, selectedStrokeId);
+  }
+
+  function finishStroke() {
+    if (!isPointerDownRef.current) return;
+    isPointerDownRef.current = false;
+    const active = activeStrokeRef.current;
+    activeStrokeRef.current = null;
+    if (!active) return;
+
+    const avgY =
+      active.points.reduce((sum, p) => sum + p.y, 0) / Math.max(1, active.points.length);
+
+    const anchors = linkContext
+      ? buildInkEvidenceAnchors({
+          y: avgY,
+          ...(typeof active.lectureTimestampMs === "number"
+            ? { timestampMs: active.lectureTimestampMs }
+            : {}),
+          ...(linkContext.lectureDurationMs !== undefined
+            ? { lectureDurationMs: linkContext.lectureDurationMs }
+            : {}),
+          ...(linkContext.notes ? { notes: linkContext.notes } : {}),
+          ...(linkContext.transcript ? { transcript: linkContext.transcript } : {}),
+          ...(linkContext.clips ? { clips: linkContext.clips } : {}),
+        })
+      : [];
+
+    const finalized: InkStroke = { ...active, anchors };
+    setRedoByPage((prev) => ({ ...prev, [currentPage.id]: [] }));
+    updateCurrentPage((page) => ({
+      ...page,
+      strokes: [...page.strokes, finalized],
+    }));
+  }
+
+  function handleUndo() {
+    if (currentPage.strokes.length === 0) return;
+    const popped = currentPage.strokes.at(-1)!;
+    setRedoByPage((prev) => ({
+      ...prev,
+      [currentPage.id]: [...(prev[currentPage.id] ?? []), popped],
+    }));
+    updateCurrentPage((page) => ({
+      ...page,
+      strokes: page.strokes.slice(0, -1),
+    }));
+  }
+
+  function handleRedo() {
+    const stack = redoByPage[currentPage.id] ?? [];
+    if (stack.length === 0) return;
+    const restored = stack.at(-1)!;
+    setRedoByPage((prev) => ({
+      ...prev,
+      [currentPage.id]: stack.slice(0, -1),
+    }));
+    updateCurrentPage((page) => ({
+      ...page,
+      strokes: [...page.strokes, restored],
+    }));
+  }
+
+  function handleAddPage() {
+    const newPage: InkPage = {
+      id: createBrowserId("ink-page"),
+      workspaceId,
+      lectureId,
+      pageNumber: pages.length + 1,
+      paperTemplate: currentPage.paperTemplate,
+      strokes: [],
+      updatedAt: new Date().toISOString(),
+    };
+    const next = [...pages, newPage];
+    setPages(next);
+    setActivePageIndex(next.length - 1);
+    persistPages(next);
+  }
+
+  function handleExportPng() {
     const canvas = canvasRef.current;
     if (!canvas) return;
-
     const link = document.createElement("a");
-    link.download = "note-tool-ink-notes.png";
     link.href = canvas.toDataURL("image/png");
+    link.download = `lecture-notes-p${currentPage.pageNumber}.png`;
     link.click();
-    setStatus("PNG exported.");
   }
 
-  function exportJson() {
-    const blob = new Blob(
-      [
-        JSON.stringify(
-          {
-            exportedAt: new Date().toISOString(),
-            storageKey,
-            strokes,
-          },
-          null,
-          2,
-        ),
-      ],
-      { type: "application/json" },
-    );
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.download = "note-tool-linked-ink-notes.json";
-    link.href = url;
-    link.click();
-    URL.revokeObjectURL(url);
-    setStatus("Linked ink JSON exported.");
-  }
+  const activeColors = tool === "highlighter" ? HIGHLIGHTER_COLORS : PEN_COLORS;
+  const activeColorValue = tool === "highlighter" ? highlighterColor : penColor;
+  const redoStack = redoByPage[currentPage.id] ?? [];
 
   return (
-    <section
-      className={[
-        "ink-notebook",
-        compact ? "ink-notebook-compact" : "",
-        className ?? "",
-      ]
-        .filter(Boolean)
-        .join(" ")}
-    >
-      <div className="ink-notebook-header">
-        <div>
-          <span className="ink-kicker">Stylus notebook</span>
-          <h2>{title}</h2>
-          <p>{description}</p>
-        </div>
-        <div className="ink-status" aria-live="polite">
-          {status}
-        </div>
-      </div>
-
-      <div className="ink-session-summary" aria-label="Notebook session summary">
-        <span>{strokes.length} {strokes.length === 1 ? "stroke" : "strokes"}</span>
-        <span>{linkedStrokeCount} linked</span>
-        <span>{tool === "highlighter" ? "Highlighter" : "Pen"} selected</span>
-      </div>
-
-      <div className="ink-toolbar" aria-label="Ink controls">
-        <button
-          aria-pressed={tool === "pen"}
-          className={tool === "pen" ? "active" : ""}
-          type="button"
-          onClick={() => setTool("pen")}
-        >
-          Pen
-        </button>
-        <button
-          aria-pressed={tool === "highlighter"}
-          className={tool === "highlighter" ? "active" : ""}
-          type="button"
-          onClick={() => setTool("highlighter")}
-        >
-          Highlighter
-        </button>
-        <div className="ink-palette" aria-label="Pen color">
-          {penColors.map((penColor) => (
-            <button
-              aria-label={`Use ${penColor} ink`}
-              className={color === penColor ? "active" : ""}
-              key={penColor}
-              style={{ background: penColor }}
-              type="button"
-              onClick={() => {
-                setColor(penColor);
-                setTool("pen");
-              }}
-            />
-          ))}
-        </div>
-        <button type="button" onClick={undoStroke} disabled={strokes.length === 0}>
-          Undo
-        </button>
-        <button type="button" onClick={clearPage} disabled={strokes.length === 0}>
-          Clear
-        </button>
-        {linkContext ? (
-          <button type="button" onClick={relinkStrokes} disabled={strokes.length === 0}>
-            Relink evidence
+    <div className="ink-studio">
+      <div className="ink-toolbar" role="toolbar" aria-label="Notebook drawing tools">
+        <div className="ink-tool-group">
+          <button
+            type="button"
+            className={`ink-tool-btn ${tool === "pen" ? "active" : ""}`}
+            onClick={() => setTool("pen")}
+            title="Stylus Pen"
+          >
+            <PenLine size={15} />
+            <span>Pen</span>
           </button>
-        ) : null}
-        <button type="button" onClick={exportPng}>
-          Export PNG
-        </button>
-        <button type="button" onClick={exportJson} disabled={strokes.length === 0}>
-          Export JSON
-        </button>
-      </div>
+          <button
+            type="button"
+            className={`ink-tool-btn ${tool === "highlighter" ? "active" : ""}`}
+            onClick={() => setTool("highlighter")}
+            title="Highlighter"
+          >
+            <Highlighter size={15} />
+            <span>Highlight</span>
+          </button>
+          <button
+            type="button"
+            className={`ink-tool-btn ${tool === "eraser" ? "active" : ""}`}
+            onClick={() => setTool("eraser")}
+            title="Stroke Eraser"
+          >
+            <Eraser size={15} />
+            <span>Erase</span>
+          </button>
+          <button
+            type="button"
+            className={`ink-tool-btn ${tool === "select" ? "active" : ""}`}
+            onClick={() => setTool("select")}
+            title="Tap any stroke to jump audio to when it was written"
+          >
+            <MousePointerClick size={15} />
+            <span>Audio Seek</span>
+          </button>
+        </div>
 
-      <div className="ink-canvas-frame">
-        {strokes.length === 0 ? (
-          <div className="ink-empty-hint" aria-hidden="true">
-            <strong>Write here</strong>
-            <span>Try a short definition, a diagram, or a question mark beside an unclear moment.</span>
-          </div>
-        ) : null}
-        <canvas
-          ref={canvasRef}
-          aria-label="Freehand notebook page"
-          className="ink-canvas"
-          onPointerCancel={endStroke}
-          onPointerDown={beginStroke}
-          onPointerLeave={endStroke}
-          onPointerMove={continueStroke}
-          onPointerUp={endStroke}
-        />
-      </div>
-
-      {linkContext ? (
-        <div className="ink-links-panel">
-          <div className="ink-links-heading">
-            <strong>Linked lecture evidence</strong>
-            <span>
-              {linkedStrokeCount}/{strokes.length} strokes linked
-            </span>
-          </div>
-          {anchorSummary.length ? (
-            <ul className="ink-link-list">
-              {anchorSummary.slice(0, 8).map((anchor) => (
-                <InkAnchorRow
-                  anchor={anchor}
-                  key={anchor.id}
-                  linkContext={linkContext}
+        {(tool === "pen" || tool === "highlighter") && (
+          <div className="ink-tool-group">
+            <div className="ink-swatches" role="group" aria-label="Ink colors">
+              {activeColors.map((swatch) => (
+                <button
+                  key={swatch.value}
+                  type="button"
+                  aria-label={swatch.label}
+                  className={`ink-swatch ${activeColorValue === swatch.value ? "active" : ""}`}
+                  style={{ backgroundColor: swatch.value }}
+                  onClick={() =>
+                    tool === "highlighter"
+                      ? setHighlighterColor(swatch.value)
+                      : setPenColor(swatch.value)
+                  }
                 />
               ))}
-            </ul>
-          ) : (
-            <p className="ink-empty-links">
-              Write on the page, then each stroke will be attached to nearby notes,
-              transcript evidence, and audio clips.
-            </p>
-          )}
+            </div>
+            {tool === "pen" && (
+              <div className="ink-widths" role="group" aria-label="Stroke width">
+                {STROKE_WIDTHS.map((w) => (
+                  <button
+                    key={w.value}
+                    type="button"
+                    className={`ink-width-btn ${Math.abs(penWidth - w.value) < 0.2 ? "active" : ""}`}
+                    onClick={() => setPenWidth(w.value)}
+                  >
+                    {w.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="ink-tool-group">
+          <select
+            aria-label="Paper template"
+            className="ink-template-select"
+            value={currentPage.paperTemplate}
+            onChange={(e) =>
+              updateCurrentPage((page) => ({
+                ...page,
+                paperTemplate: e.target.value as PaperTemplate,
+              }))
+            }
+          >
+            <option value="cornell">Cornell Notes</option>
+            <option value="ruled">Ruled Lines</option>
+            <option value="grid">Dot / Math Grid</option>
+            <option value="blank">Blank Sheet</option>
+          </select>
+
+          <button
+            type="button"
+            className="ink-icon-btn"
+            onClick={handleUndo}
+            disabled={currentPage.strokes.length === 0}
+            title="Undo stroke"
+          >
+            <Undo2 size={15} />
+          </button>
+          <button
+            type="button"
+            className="ink-icon-btn"
+            onClick={handleRedo}
+            disabled={redoStack.length === 0}
+            title="Redo stroke"
+          >
+            <Redo2 size={15} />
+          </button>
+          <button
+            type="button"
+            className="ink-icon-btn"
+            onClick={() => setZoom((z) => Math.max(0.75, Math.round((z - 0.15) * 100) / 100))}
+            title="Zoom out"
+          >
+            <ZoomOut size={15} />
+          </button>
+          <span className="ink-zoom-label">{Math.round(zoom * 100)}%</span>
+          <button
+            type="button"
+            className="ink-icon-btn"
+            onClick={() => setZoom((z) => Math.min(1.6, Math.round((z + 0.15) * 100) / 100))}
+            title="Zoom in"
+          >
+            <ZoomIn size={15} />
+          </button>
+          <button
+            type="button"
+            className="ink-icon-btn"
+            onClick={handleExportPng}
+            title="Export page as PNG"
+          >
+            <Download size={15} />
+          </button>
+          <button
+            type="button"
+            className="ink-icon-btn"
+            disabled={currentPage.strokes.length === 0}
+            onClick={() => {
+              if (window.confirm(`Clear all strokes on Page ${currentPage.pageNumber}?`)) {
+                updateCurrentPage((page) => ({ ...page, strokes: [] }));
+              }
+            }}
+            title="Clear current page"
+          >
+            <Trash2 size={15} />
+          </button>
         </div>
-      ) : null}
+      </div>
 
-      <div className="ink-superpowers">
-        <strong>Linked context</strong>
-        <ul>
-          {linkContext ? (
-            <>
-              <li>Each stroke is saved with nearby note, transcript, and audio anchors.</li>
-              <li>Recording-time strokes keep an audio timestamp while the lecture is captured.</li>
-              <li>OCR can add semantic text matches later without changing the saved ink shape.</li>
-            </>
-          ) : (
-            <>
-              <li>Ink persists locally per workspace so your phone/tablet can be used as paper.</li>
-              <li>PNG export lets handwritten pages become source material for review.</li>
-              <li>Lecture evidence links appear when a processed lecture context is available.</li>
-            </>
+      <div className="ink-page-bar">
+        <div className="ink-page-tabs" role="tablist" aria-label="Notebook pages">
+          {pages.map((page, idx) => (
+            <button
+              key={page.id}
+              type="button"
+              role="tab"
+              aria-selected={idx === activePageIndex}
+              className={`ink-page-tab ${idx === activePageIndex ? "active" : ""}`}
+              onClick={() => {
+                setActivePageIndex(idx);
+                setSelectedStrokeId(null);
+              }}
+            >
+              Page {page.pageNumber}
+              {page.strokes.length > 0 && (
+                <span className="ink-stroke-pill">{page.strokes.length}</span>
+              )}
+            </button>
+          ))}
+          <button type="button" className="ink-page-add" onClick={handleAddPage}>
+            <Plus size={14} />
+            <span>Add page</span>
+          </button>
+        </div>
+
+        <div className="ink-status-cluster">
+          {typeof linkContext?.currentTimeMs === "number" && (
+            <span className="ink-time-indicator">
+              {linkContext.isAudioActive ? "Recording/Playing" : "Timestamp"} ·{" "}
+              <strong>{formatTimestamp(linkContext.currentTimeMs)}</strong>
+            </span>
           )}
-        </ul>
+          <span className={`ink-save-badge ${saveState}`}>
+            {saveState === "saving"
+              ? "Saving…"
+              : saveState === "saved"
+                ? "Synced"
+                : "Saved locally"}
+          </span>
+        </div>
       </div>
-    </section>
+
+      {selectedStroke && (
+        <div className="ink-selected-banner">
+          <div>
+            <strong>Selected stroke</strong>
+            {typeof selectedStroke.lectureTimestampMs === "number" ? (
+              <span>
+                {" "}
+                · Written at <code>{formatTimestamp(selectedStroke.lectureTimestampMs)}</code>
+              </span>
+            ) : (
+              <span> · No active audio timestamp when written</span>
+            )}
+          </div>
+          <div className="ink-selected-actions">
+            {typeof selectedStroke.lectureTimestampMs === "number" && linkContext?.onSeekAudioMs && (
+              <button
+                type="button"
+                className="btn-secondary btn-xs"
+                onClick={() => linkContext.onSeekAudioMs?.(selectedStroke.lectureTimestampMs!)}
+              >
+                <Volume2 size={13} />
+                Play @ {formatTimestamp(selectedStroke.lectureTimestampMs)}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-ghost btn-xs"
+              onClick={() => setSelectedStrokeId(null)}
+            >
+              <RotateCcw size={12} />
+              Deselect
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="ink-stage">
+        <div
+          className="ink-sheet-frame"
+          style={{
+            width: `${Math.round(PAGE_WIDTH * zoom)}px`,
+            height: `${Math.round(PAGE_HEIGHT * zoom)}px`,
+          }}
+        >
+          <canvas
+            ref={canvasRef}
+            className={`ink-canvas tool-${tool}`}
+            style={{
+              width: `${Math.round(PAGE_WIDTH * zoom)}px`,
+              height: `${Math.round(PAGE_HEIGHT * zoom)}px`,
+            }}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishStroke}
+            onPointerCancel={finishStroke}
+          />
+        </div>
+      </div>
+
+      {anchorSummary.length > 0 && (
+        <div className="ink-anchors-footer">
+          <span className="ink-anchors-label">Linked evidence on Page {currentPage.pageNumber}:</span>
+          <div className="ink-anchor-chips">
+            {anchorSummary.slice(0, 6).map((anchor) => (
+              <button
+                key={anchor.id}
+                type="button"
+                className="citation-chip"
+                onClick={() => {
+                  if (anchor.kind === "note_block") {
+                    linkContext?.onOpenNoteBlock?.(anchor.targetId);
+                  } else if (anchor.kind === "transcript_segment") {
+                    linkContext?.onOpenTranscriptSegment?.(anchor.targetId);
+                    if (anchor.startMs !== undefined) {
+                      linkContext?.onSeekAudioMs?.(anchor.startMs);
+                    }
+                  } else if (anchor.kind === "audio_clip") {
+                    const clip = linkContext?.clips?.find((c) => c.id === anchor.targetId);
+                    if (clip && linkContext?.onPlayClip) {
+                      linkContext.onPlayClip(clip);
+                    } else if (anchor.startMs !== undefined) {
+                      linkContext?.onSeekAudioMs?.(anchor.startMs);
+                    }
+                  }
+                }}
+              >
+                <span>{anchor.label}</span>
+                <small>{anchor.strokeCount}×</small>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
-function InkAnchorRow({
-  anchor,
-  linkContext,
-}: {
-  anchor: InkEvidenceAnchor & { strokeCount: number };
-  linkContext: InkLinkContext;
-}) {
-  const clip =
-    anchor.kind === "audio_clip"
-      ? linkContext.clips?.find((candidate) => candidate.id === anchor.targetId)
-      : undefined;
-  const hasAction =
-    (anchor.kind === "note_block" && linkContext.onOpenNoteBlock) ||
-    (anchor.kind === "transcript_segment" && linkContext.onOpenTranscriptSegment) ||
-    (anchor.kind === "audio_clip" && clip && linkContext.onPlayClip);
+function drawPaperTemplate(ctx: CanvasRenderingContext2D, template: PaperTemplate) {
+  if (template === "blank") return;
 
-  function followAnchor() {
-    if (anchor.kind === "note_block") {
-      linkContext.onOpenNoteBlock?.(anchor.targetId);
-    } else if (anchor.kind === "transcript_segment") {
-      linkContext.onOpenTranscriptSegment?.(anchor.targetId);
-    } else if (clip) {
-      void linkContext.onPlayClip?.(clip);
+  if (template === "grid") {
+    ctx.fillStyle = "#cbd5e1";
+    const step = 28;
+    for (let y = 36; y < PAGE_HEIGHT - 24; y += step) {
+      for (let x = 36; x < PAGE_WIDTH - 24; x += step) {
+        ctx.beginPath();
+        ctx.arc(x, y, 1.05, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
-  }
-
-  return (
-    <li className={`ink-link-row ink-link-${anchor.kind}`}>
-      <div>
-        <span>{anchorKindLabel(anchor.kind)}</span>
-        <strong>{anchor.label}</strong>
-        <small>
-          {anchor.strokeCount} {anchor.strokeCount === 1 ? "stroke" : "strokes"} ·{" "}
-          {Math.round(anchor.confidence * 100)}% · {anchor.linkMethod.replaceAll("_", " ")}
-          {anchor.startMs !== undefined ? ` · ${formatTimestamp(anchor.startMs)}` : ""}
-        </small>
-        {anchor.quote ? <p>{anchor.quote}</p> : null}
-      </div>
-      {hasAction ? (
-        <button type="button" onClick={followAnchor}>
-          {anchor.kind === "audio_clip"
-            ? "Play"
-            : anchor.kind === "transcript_segment"
-              ? "Open transcript"
-              : "Open note"}
-        </button>
-      ) : null}
-    </li>
-  );
-}
-
-function pointerToPoint(event: ReactPointerEvent<HTMLCanvasElement>): InkPoint {
-  const bounds = event.currentTarget.getBoundingClientRect();
-  const pressure =
-    event.pressure && event.pressure > 0
-      ? event.pressure
-      : event.pointerType === "mouse"
-        ? 0.44
-        : 0.72;
-
-  return {
-    x: clamp((event.clientX - bounds.left) / bounds.width),
-    y: clamp((event.clientY - bounds.top) / bounds.height),
-    pressure,
-  };
-}
-
-function drawNotebookPage(context: CanvasRenderingContext2D, width: number, height: number) {
-  context.clearRect(0, 0, width, height);
-  context.fillStyle = "#fffefa";
-  context.fillRect(0, 0, width, height);
-
-  context.strokeStyle = "#d7e6f2";
-  context.lineWidth = 1;
-  for (let y = 32; y < height; y += 30) {
-    context.beginPath();
-    context.moveTo(0, y);
-    context.lineTo(width, y);
-    context.stroke();
-  }
-
-  context.strokeStyle = "#f1b8b8";
-  context.beginPath();
-  context.moveTo(62, 0);
-  context.lineTo(62, height);
-  context.stroke();
-}
-
-function drawStroke(
-  context: CanvasRenderingContext2D,
-  stroke: InkStroke,
-  width: number,
-  height: number,
-) {
-  const [firstPoint, ...restPoints] = stroke.points;
-  if (!firstPoint) return;
-
-  context.save();
-  context.globalCompositeOperation = stroke.tool === "highlighter" ? "multiply" : "source-over";
-  context.strokeStyle = stroke.color;
-  context.lineCap = "round";
-  context.lineJoin = "round";
-  context.globalAlpha = stroke.tool === "highlighter" ? 0.34 : 0.92;
-
-  if (!restPoints.length) {
-    context.beginPath();
-    context.arc(firstPoint.x * width, firstPoint.y * height, stroke.width / 2, 0, Math.PI * 2);
-    context.fillStyle = stroke.color;
-    context.fill();
-    context.restore();
     return;
   }
 
-  let previous = firstPoint;
-  for (const point of restPoints) {
-    context.beginPath();
-    context.moveTo(previous.x * width, previous.y * height);
-    context.lineTo(point.x * width, point.y * height);
-    context.lineWidth = stroke.width * (0.72 + point.pressure * 0.66);
-    context.stroke();
-    previous = point;
+  // Ruled or Cornell lines
+  ctx.strokeStyle = "#e2e8f0";
+  ctx.lineWidth = 1;
+  const startY = 84;
+  const lineSpacing = 32;
+  const bottomLimit = template === "cornell" ? PAGE_HEIGHT - 168 : PAGE_HEIGHT - 36;
+
+  for (let y = startY; y <= bottomLimit; y += lineSpacing) {
+    ctx.beginPath();
+    ctx.moveTo(0, y + 0.5);
+    ctx.lineTo(PAGE_WIDTH, y + 0.5);
+    ctx.stroke();
   }
 
-  context.restore();
-}
+  // Header rule
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.beginPath();
+  ctx.moveTo(0, 60.5);
+  ctx.lineTo(PAGE_WIDTH, 60.5);
+  ctx.stroke();
 
-function strokeCenterY(stroke: InkStroke): number {
-  if (!stroke.points.length) return 0.5;
-  return (
-    stroke.points.reduce((total, point) => total + point.y, 0) / stroke.points.length
-  );
-}
+  if (template === "cornell") {
+    // Left cue margin column + bottom summary divider
+    ctx.strokeStyle = "#fca5a5";
+    ctx.beginPath();
+    ctx.moveTo(220.5, 60.5);
+    ctx.lineTo(220.5, bottomLimit);
+    ctx.stroke();
 
-function clamp(value: number) {
-  return Math.max(0, Math.min(1, value));
-}
+    ctx.strokeStyle = "#94a3b8";
+    ctx.beginPath();
+    ctx.moveTo(0, bottomLimit + 0.5);
+    ctx.lineTo(PAGE_WIDTH, bottomLimit + 0.5);
+    ctx.stroke();
 
-function readStoredStrokes(storageKey: string): InkStroke[] {
-  if (typeof window === "undefined") return [];
-
-  try {
-    const stored = window.localStorage.getItem(storageKey);
-    if (!stored) return [];
-    const parsed = JSON.parse(stored) as unknown;
-    return Array.isArray(parsed)
-      ? parsed
-          .map((candidate) => normalizeStoredStroke(candidate))
-          .filter((candidate): candidate is InkStroke => Boolean(candidate))
-      : [];
-  } catch {
-    window.localStorage.removeItem(storageKey);
-    return [];
-  }
-}
-
-function normalizeStoredStroke(candidate: unknown): InkStroke | null {
-  if (!isRecord(candidate)) return null;
-  const points = Array.isArray(candidate.points)
-    ? candidate.points
-        .map((point) => normalizeStoredPoint(point))
-        .filter((point): point is InkPoint => Boolean(point))
-    : [];
-  if (!points.length) return null;
-
-  const tool: InkTool = candidate.tool === "highlighter" ? "highlighter" : "pen";
-  const fallbackWidth = tool === "highlighter" ? 18 : 2.8;
-
-  return {
-    id: typeof candidate.id === "string" ? candidate.id : createBrowserId("ink-stroke"),
-    tool,
-    color: typeof candidate.color === "string" ? candidate.color : defaultPenColor,
-    width:
-      typeof candidate.width === "number" && candidate.width > 0
-        ? candidate.width
-        : fallbackWidth,
-    points,
-    createdAt:
-      typeof candidate.createdAt === "string"
-        ? candidate.createdAt
-        : new Date(0).toISOString(),
-    anchors: Array.isArray(candidate.anchors)
-      ? candidate.anchors.filter(isInkEvidenceAnchor)
-      : [],
-  };
-}
-
-function normalizeStoredPoint(candidate: unknown): InkPoint | null {
-  if (!isRecord(candidate)) return null;
-  if (
-    typeof candidate.x !== "number" ||
-    typeof candidate.y !== "number" ||
-    typeof candidate.pressure !== "number"
-  ) {
-    return null;
-  }
-  return {
-    x: clamp(candidate.x),
-    y: clamp(candidate.y),
-    pressure: clamp(candidate.pressure),
-  };
-}
-
-function isInkEvidenceAnchor(candidate: unknown): candidate is InkEvidenceAnchor {
-  if (!isRecord(candidate)) return false;
-  return (
-    typeof candidate.id === "string" &&
-    (candidate.kind === "note_block" ||
-      candidate.kind === "transcript_segment" ||
-      candidate.kind === "audio_clip") &&
-    typeof candidate.targetId === "string" &&
-    typeof candidate.label === "string" &&
-    typeof candidate.confidence === "number" &&
-    (candidate.linkMethod === "page_position" ||
-      candidate.linkMethod === "time_proximity" ||
-      candidate.linkMethod === "manual" ||
-      candidate.linkMethod === "ocr_text")
-  );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function anchorKindLabel(kind: InkEvidenceAnchor["kind"]) {
-  switch (kind) {
-    case "note_block":
-      return "Generated note";
-    case "audio_clip":
-      return "Recorded audio";
-    case "transcript_segment":
-      return "Transcript";
+    ctx.font = "600 10px system-ui, -apple-system, sans-serif";
+    ctx.fillStyle = "#94a3b8";
+    ctx.fillText("CUES & QUESTIONS", 64, 50);
+    ctx.fillText("LECTURE NOTES", 236, 50);
+    ctx.fillText("SUMMARY", 24, bottomLimit + 22);
+  } else {
+    ctx.strokeStyle = "#fca5a5";
+    ctx.beginPath();
+    ctx.moveTo(76.5, 0);
+    ctx.lineTo(76.5, PAGE_HEIGHT);
+    ctx.stroke();
   }
 }
 
-function formatTimestamp(milliseconds: number) {
-  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  const remainingSeconds = seconds % 60;
-  if (hours > 0) {
-    return `${hours}:${String(minutes).padStart(2, "0")}:${String(
-      remainingSeconds,
-    ).padStart(2, "0")}`;
+function drawSmoothStroke(
+  ctx: CanvasRenderingContext2D,
+  stroke: InkStroke,
+  isHighlighted: boolean,
+) {
+  const pts = stroke.points;
+  if (pts.length === 0) return;
+
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = stroke.color;
+  ctx.globalAlpha = stroke.tool === "highlighter" ? 0.34 : 1;
+
+  if (isHighlighted) {
+    ctx.shadowColor = "#2563eb";
+    ctx.shadowBlur = 6;
   }
-  return `${minutes}:${String(remainingSeconds).padStart(2, "0")}`;
+
+  const avgPressure =
+    pts.reduce((sum, p) => sum + p.pressure, 0) / pts.length;
+  const effectiveWidth =
+    stroke.tool === "highlighter"
+      ? stroke.width
+      : Math.max(1.1, stroke.width * (0.65 + avgPressure * 0.65));
+  ctx.lineWidth = effectiveWidth;
+
+  if (pts.length === 1) {
+    const p = pts[0]!;
+    ctx.fillStyle = stroke.color;
+    ctx.beginPath();
+    ctx.arc(p.x * PAGE_WIDTH, p.y * PAGE_HEIGHT, effectiveWidth / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(pts[0]!.x * PAGE_WIDTH, pts[0]!.y * PAGE_HEIGHT);
+  for (let i = 1; i < pts.length - 1; i += 1) {
+    const curr = pts[i]!;
+    const next = pts[i + 1]!;
+    const midX = ((curr.x + next.x) / 2) * PAGE_WIDTH;
+    const midY = ((curr.y + next.y) / 2) * PAGE_HEIGHT;
+    ctx.quadraticCurveTo(curr.x * PAGE_WIDTH, curr.y * PAGE_HEIGHT, midX, midY);
+  }
+  const last = pts.at(-1)!;
+  ctx.lineTo(last.x * PAGE_WIDTH, last.y * PAGE_HEIGHT);
+  ctx.stroke();
+  ctx.restore();
 }

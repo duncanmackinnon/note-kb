@@ -49,7 +49,7 @@ async def test_queue_message_download_failure_marks_run_failed_and_archives(
     )
 
     await process_queue_message(
-        connection,  # type: ignore[arg-type]
+        connection,
         UnusedPipeline(),  # type: ignore[arg-type]
         QueueMessage(msg_id=7, lecture=lecture),
     )

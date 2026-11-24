@@ -3,6 +3,9 @@ import { z } from "zod";
 export const transcriptViewSchema = z.enum(["evidence", "corrected", "focused"]);
 export type TranscriptView = z.infer<typeof transcriptViewSchema>;
 
+export const semanticZoomLevelSchema = z.enum(["summary", "standard", "deep"]);
+export type SemanticZoomLevel = z.infer<typeof semanticZoomLevelSchema>;
+
 export const speakerRoleSchema = z.enum([
   "professor",
   "likely_professor",
@@ -192,7 +195,7 @@ export const audioClipManifestSchema = z.object({
   speakerId: z.string(),
   transcript: z.string(),
   localObjectKey: z.string().nullable(),
-  cloudUrl: z.string().url().nullable(),
+  cloudUrl: z.string().min(1).nullable(),
   checksum: z.string(),
   conceptIds: z.array(z.string()),
   evidence: z.array(evidenceReferenceSchema),
@@ -214,18 +217,82 @@ const citedBlockFields = {
 };
 
 export const noteBlockSchema = z.discriminatedUnion("type", [
-  z.object({ ...citedBlockFields, type: z.literal("heading"), level: z.number().int().min(1).max(4), text: z.string() }),
-  z.object({ ...citedBlockFields, type: z.literal("explanation"), title: z.string().optional(), text: z.string() }),
-  z.object({ ...citedBlockFields, type: z.literal("definition"), term: z.string(), definition: z.string() }),
-  z.object({ ...citedBlockFields, type: z.literal("equation"), latex: z.string(), explanation: z.string() }),
-  z.object({ ...citedBlockFields, type: z.literal("example"), title: z.string(), body: z.string(), steps: z.array(z.string()) }),
-  z.object({ ...citedBlockFields, type: z.literal("warning"), title: z.string(), body: z.string() }),
-  z.object({ ...citedBlockFields, type: z.literal("examCue"), body: z.string(), explicit: z.boolean() }),
-  z.object({ ...citedBlockFields, type: z.literal("diagram"), title: z.string(), mermaid: z.string(), alt: z.string() }),
-  z.object({ ...citedBlockFields, type: z.literal("code"), language: z.string(), code: z.string(), explanation: z.string() }),
-  z.object({ ...citedBlockFields, type: z.literal("transcriptExcerpt"), text: z.string(), speaker: z.string(), startMs: z.number().int() }),
-  z.object({ ...citedBlockFields, type: z.literal("audioClip"), clipId: z.string(), caption: z.string() }),
-  z.object({ ...citedBlockFields, type: z.literal("reconstruction"), body: z.string(), confidence: z.number().min(0).max(1) }),
+  z.object({
+    ...citedBlockFields,
+    type: z.literal("heading"),
+    level: z.number().int().min(1).max(4),
+    text: z.string(),
+  }),
+  z.object({
+    ...citedBlockFields,
+    type: z.literal("explanation"),
+    title: z.string().optional(),
+    text: z.string(),
+  }),
+  z.object({
+    ...citedBlockFields,
+    type: z.literal("definition"),
+    term: z.string(),
+    definition: z.string(),
+  }),
+  z.object({
+    ...citedBlockFields,
+    type: z.literal("equation"),
+    latex: z.string(),
+    explanation: z.string(),
+  }),
+  z.object({
+    ...citedBlockFields,
+    type: z.literal("example"),
+    title: z.string(),
+    body: z.string(),
+    steps: z.array(z.string()),
+  }),
+  z.object({
+    ...citedBlockFields,
+    type: z.literal("warning"),
+    title: z.string(),
+    body: z.string(),
+  }),
+  z.object({
+    ...citedBlockFields,
+    type: z.literal("examCue"),
+    body: z.string(),
+    explicit: z.boolean(),
+  }),
+  z.object({
+    ...citedBlockFields,
+    type: z.literal("diagram"),
+    title: z.string(),
+    mermaid: z.string(),
+    alt: z.string(),
+  }),
+  z.object({
+    ...citedBlockFields,
+    type: z.literal("code"),
+    language: z.string(),
+    code: z.string(),
+    explanation: z.string(),
+  }),
+  z.object({
+    ...citedBlockFields,
+    type: z.literal("transcriptExcerpt"),
+    text: z.string(),
+    speaker: z.string(),
+    startMs: z.number().int(),
+  }),
+  z.object({
+    ...citedBlockFields,
+    type: z.literal("audioClip"),
+    clipId: z.string(),
+    caption: z.string(),
+  }),
+  z.object({
+    ...citedBlockFields,
+    type: z.literal("reconstruction"),
+    body: z.string(),
+    confidence: z.number().min(0).max(1),
+  }),
 ]);
 export type NoteBlock = z.infer<typeof noteBlockSchema>;
 
@@ -254,6 +321,25 @@ export const exerciseSchema = z.object({
 });
 export type Exercise = z.infer<typeof exerciseSchema>;
 
+export const flashcardSchema = z.object({
+  id: z.string(),
+  courseId: z.string(),
+  lectureId: z.string().nullable(),
+  conceptId: z.string().nullable(),
+  kind: z.enum([
+    "atomic",
+    "explanation",
+    "formula",
+    "diagram",
+    "audio",
+    "error_correction",
+  ]),
+  front: z.string(),
+  back: z.string(),
+  citations: z.array(evidenceReferenceSchema),
+});
+export type Flashcard = z.infer<typeof flashcardSchema>;
+
 export const noteDocumentSchema = z.object({
   id: z.string(),
   lectureId: z.string(),
@@ -262,7 +348,9 @@ export const noteDocumentSchema = z.object({
   learningObjectives: z.array(z.string()),
   overview: z.string(),
   blocks: z.array(noteBlockSchema),
-  glossary: z.array(z.object({ term: z.string(), definition: z.string(), conceptId: z.string() })),
+  glossary: z.array(
+    z.object({ term: z.string(), definition: z.string(), conceptId: z.string() }),
+  ),
   exercises: z.array(exerciseSchema),
   summary: z.array(z.string()),
   prerequisites: z.array(z.string()),
@@ -271,13 +359,17 @@ export const noteDocumentSchema = z.object({
 });
 export type NoteDocument = z.infer<typeof noteDocumentSchema>;
 
-export const inkToolSchema = z.enum(["pen", "highlighter"]);
+export const paperTemplateSchema = z.enum(["ruled", "grid", "cornell", "blank"]);
+export type PaperTemplate = z.infer<typeof paperTemplateSchema>;
+
+export const inkToolSchema = z.enum(["pen", "highlighter", "eraser", "select"]);
 export type InkTool = z.infer<typeof inkToolSchema>;
 
 export const inkPointSchema = z.object({
   x: z.number().min(0).max(1),
   y: z.number().min(0).max(1),
   pressure: z.number().min(0).max(1),
+  tOffsetMs: z.number().nonnegative().optional(),
 });
 export type InkPoint = z.infer<typeof inkPointSchema>;
 
@@ -301,6 +393,7 @@ export const inkStrokeSchema = z.object({
   width: z.number().positive(),
   points: z.array(inkPointSchema),
   createdAt: z.string().datetime(),
+  lectureTimestampMs: z.number().int().nonnegative().nullable().optional(),
   anchors: z.array(inkEvidenceAnchorSchema),
 });
 export type InkStroke = z.infer<typeof inkStrokeSchema>;
@@ -309,6 +402,8 @@ export const inkPageSchema = z.object({
   id: z.string(),
   workspaceId: z.string(),
   lectureId: z.string(),
+  pageNumber: z.number().int().positive().default(1),
+  paperTemplate: paperTemplateSchema.default("ruled"),
   strokes: z.array(inkStrokeSchema),
   updatedAt: z.string().datetime(),
 });
@@ -325,6 +420,44 @@ export const masteryStateSchema = z.object({
   commonErrors: z.array(z.string()),
 });
 export type MasteryState = z.infer<typeof masteryStateSchema>;
+
+export const studyRatingSchema = z.enum(["again", "hard", "good", "easy"]);
+export type StudyRating = z.infer<typeof studyRatingSchema>;
+
+export const studyReviewRequestSchema = z.object({
+  courseId: z.string(),
+  lectureId: z.string().optional(),
+  itemType: z.enum(["flashcard", "exercise", "concept"]),
+  itemId: z.string(),
+  conceptIds: z.array(z.string()).min(1),
+  rating: studyRatingSchema,
+  usedHint: z.boolean().default(false),
+  responseText: z.string().max(4000).optional(),
+});
+export type StudyReviewRequest = z.infer<typeof studyReviewRequestSchema>;
+
+export const studyEventRecordSchema = z.object({
+  id: z.string(),
+  courseId: z.string(),
+  lectureId: z.string().nullable(),
+  conceptIds: z.array(z.string()),
+  itemType: z.enum(["flashcard", "exercise", "concept"]),
+  itemId: z.string(),
+  rating: studyRatingSchema,
+  usedHint: z.boolean(),
+  occurredAt: z.string().datetime(),
+});
+export type StudyEventRecord = z.infer<typeof studyEventRecordSchema>;
+
+export const courseSchema = z.object({
+  id: z.string(),
+  workspaceId: z.string(),
+  title: z.string().min(1).max(200),
+  code: z.string().max(40).nullable(),
+  term: z.string().max(60).nullable(),
+  description: z.string().max(1000).optional(),
+});
+export type Course = z.infer<typeof courseSchema>;
 
 export const lectureStatusSchema = z.enum([
   "draft",
@@ -348,6 +481,8 @@ export const lectureSummarySchema = z.object({
   professorLabel: z.string().nullable(),
   professorConfidence: z.number().min(0).max(1).nullable(),
   topicLabels: z.array(z.string()),
+  audioUrl: z.string().nullable().optional(),
+  transcriptSegmentCount: z.number().int().nonnegative().optional(),
 });
 export type LectureSummary = z.infer<typeof lectureSummarySchema>;
 

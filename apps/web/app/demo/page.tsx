@@ -1,5 +1,5 @@
-import { CS230DemoPage } from "@/components/cs230-demo-page";
+import { redirect } from "next/navigation";
 
-export default function DemoWorkspacePage() {
-  return <CS230DemoPage />;
+export default function DemoRedirectPage() {
+  redirect("/");
 }

@@ -33,6 +33,7 @@ def inspect_media(path: Path) -> dict[str, Any]:
             "json",
             str(path),
         ],
+        stdin=subprocess.DEVNULL,
         check=True,
         capture_output=True,
         text=True,
@@ -49,6 +50,7 @@ def normalize_audio(source: Path, destination: Path) -> None:
     subprocess.run(
         [
             ffmpeg,
+            "-nostdin",
             "-y",
             "-i",
             str(source),
@@ -63,6 +65,7 @@ def normalize_audio(source: Path, destination: Path) -> None:
             "pcm_s16le",
             str(destination),
         ],
+        stdin=subprocess.DEVNULL,
         check=True,
         capture_output=True,
         text=True,
@@ -86,6 +89,7 @@ def cut_clip(
     subprocess.run(
         [
             ffmpeg,
+            "-nostdin",
             "-y",
             "-ss",
             f"{padded_start:.3f}",
@@ -99,6 +103,7 @@ def cut_clip(
             "48k",
             str(destination),
         ],
+        stdin=subprocess.DEVNULL,
         check=True,
         capture_output=True,
         text=True,

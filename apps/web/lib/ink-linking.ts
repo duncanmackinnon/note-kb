@@ -6,6 +6,7 @@ import type {
   NoteDocument,
   TranscriptSegment,
 } from "@note-kb/contracts";
+import { formatTimestamp } from "@note-kb/note-schema";
 
 export type InkLinkInput = {
   y: number;
@@ -77,6 +78,53 @@ export function summarizeInkAnchors(strokes: Pick<InkStroke, "anchors">[]): InkA
     if (b.strokeCount !== a.strokeCount) return b.strokeCount - a.strokeCount;
     return b.confidence - a.confidence;
   });
+}
+
+export function distancePointToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) {
+    return Math.hypot(px - ax, py - ay);
+  }
+  const t = clamp01(((px - ax) * dx + (py - ay) * dy) / lenSq);
+  const projX = ax + t * dx;
+  const projY = ay + t * dy;
+  return Math.hypot(px - projX, py - projY);
+}
+
+export function findHitStroke(
+  strokes: InkStroke[],
+  x: number,
+  y: number,
+  radius = 0.02,
+): InkStroke | null {
+  for (let s = strokes.length - 1; s >= 0; s -= 1) {
+    const stroke = strokes[s]!;
+    const pts = stroke.points;
+    if (pts.length === 0) continue;
+    if (pts.length === 1) {
+      if (Math.hypot(x - pts[0]!.x, y - pts[0]!.y) <= radius) {
+        return stroke;
+      }
+      continue;
+    }
+    for (let i = 0; i + 1 < pts.length; i += 1) {
+      const a = pts[i]!;
+      const b = pts[i + 1]!;
+      if (distancePointToSegment(x, y, a.x, a.y, b.x, b.y) <= radius) {
+        return stroke;
+      }
+    }
+  }
+  return null;
 }
 
 function pickBlockForPagePosition(blocks: NoteBlock[], y: number): NoteBlock | null {
@@ -246,11 +294,6 @@ function kindRank(kind: InkEvidenceAnchor["kind"]): number {
 function truncate(value: string, maxLength: number): string {
   if (value.length <= maxLength) return value;
   return `${value.slice(0, maxLength - 1).trimEnd()}…`;
-}
-
-function formatTimestamp(milliseconds: number) {
-  const seconds = Math.floor(milliseconds / 1000);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
 function roundConfidence(value: number): number {

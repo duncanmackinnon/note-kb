@@ -1,27 +1,14 @@
 import { NextResponse } from "next/server";
-
-import { demoLecture, demoTranscript } from "@/lib/demo-data";
+import { getTimeline } from "@/lib/repository";
 
 export async function GET(
   _request: Request,
   context: { params: Promise<{ lectureId: string }> },
 ) {
   const { lectureId } = await context.params;
-  if (lectureId !== demoLecture.id) {
+  const timeline = await getTimeline(lectureId);
+  if (!timeline) {
     return NextResponse.json({ error: "Lecture not found" }, { status: 404 });
   }
-  return NextResponse.json({
-    data: demoTranscript.map((segment) => ({
-      id: `timeline:${segment.id}`,
-      lectureId,
-      eventType: segment.reconstruction ? "reconstruction" : "transcript",
-      startMs: segment.startMs,
-      endMs: segment.endMs,
-      label: segment.reconstruction
-        ? "Contextual reconstruction requiring inspection"
-        : segment.correctedText.slice(0, 90),
-      sourceId: segment.id,
-      confidence: segment.reconstruction?.confidence ?? segment.confidence,
-    })),
-  });
+  return NextResponse.json({ data: timeline });
 }

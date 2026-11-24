@@ -1,43 +1,42 @@
+import { lectureWorkflowStages } from "@note-kb/workflow";
 import { NextResponse } from "next/server";
 
-import { demoLecture } from "@/lib/demo-data";
-
-const stages = [
-  "validate_sources",
-  "normalize_media",
-  "transcribe",
-  "diarize",
-  "infer_professor",
-  "align_multimodal_timeline",
-  "classify_turns",
-  "recover_interruptions",
-  "correct_transcript",
-  "update_course_model",
-  "generate_notes",
-  "generate_study_materials",
-  "generate_clips",
-  "publish",
-  "cleanup_raw_media",
-];
+import { getLectureRecord } from "@/lib/repository";
 
 export async function GET(
   _request: Request,
   context: { params: Promise<{ lectureId: string }> },
 ) {
   const { lectureId } = await context.params;
-  if (lectureId !== demoLecture.id) {
+  const lecture = await getLectureRecord(lectureId);
+  if (!lecture) {
     return NextResponse.json({ error: "Lecture not found" }, { status: 404 });
   }
+
+  const activeIndex =
+    lecture.status === "ready"
+      ? lectureWorkflowStages.length
+      : Math.floor(lecture.processingProgress * lectureWorkflowStages.length);
+
   return NextResponse.json({
     data: {
-      lecture: demoLecture,
-      runId: "run-demo-gradient-descent",
-      stages: stages.map((stage) => ({
+      lectureId,
+      status: lecture.status,
+      progress: lecture.processingProgress,
+      currentStage: lecture.processingStage,
+      error: lecture.processingError,
+      stages: lectureWorkflowStages.map((stage, index) => ({
         stage,
-        status: "completed",
-        attempt: 1,
+        status:
+          lecture.status === "ready" || index < activeIndex
+            ? "completed"
+            : lecture.status === "failed" && index === activeIndex
+              ? "failed"
+              : lecture.status === "processing" && index === activeIndex
+                ? "running"
+                : "pending",
+        order: index + 1,
       })),
-      temporaryRawAudioExpiresAt: "2026-06-19T14:00:00.000Z",
     },
   });
 }
