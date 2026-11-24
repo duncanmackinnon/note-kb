@@ -1006,8 +1006,9 @@ pre {
 .toolbar-right-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  flex-shrink: 0;
+  max-width: 100%;
 }
 
 .zoom-segmented {
@@ -2546,6 +2547,16 @@ pre {
 @media (max-width: 900px) {
   .nb-shell {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .nb-audio-bar {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 7px 12px;
+  }
+
+  .nb-toolbar {
+    padding: 6px 10px;
   }
 
   .nb-sidebar-backdrop {
