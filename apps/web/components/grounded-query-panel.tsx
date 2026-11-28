@@ -6,8 +6,8 @@ import type {
   QueryMode,
   QueryResponse,
 } from "@note-kb/contracts";
-import { AlertTriangle, Play, Search, Send, Volume2, X } from "lucide-react";
-import { useState } from "react";
+import { Info, Play, Search, Send, Volume2, X } from "lucide-react";
+import { useId, useState } from "react";
 
 type GroundedQueryPanelProps = {
   workspaceId: string;
@@ -38,6 +38,8 @@ export function GroundedQueryPanel({
   onPlayClip,
   onClose,
 }: GroundedQueryPanelProps) {
+  const queryPanelId = useId();
+  const queryInputId = `${queryPanelId}-input`;
   const [mode, setMode] = useState<QueryMode>("explain");
   const [scope, setScope] = useState<"lecture" | "course">("lecture");
   const [question, setQuestion] = useState("");
@@ -80,12 +82,20 @@ export function GroundedQueryPanel({
     <aside className="query-drawer" aria-label="Evidence-grounded search and questions">
       <header className="query-drawer-header">
         <div>
-          <strong>Grounded Search & Ask</strong>
-          <span className="muted-meta"> · Cited answers only</span>
+          <h2 style={{ fontSize: "15px", margin: 0, fontFamily: "var(--font-serif)" }}>
+            Grounded Search & Ask
+          </h2>
+          <span className="muted-meta">Cited answers only</span>
         </div>
         {onClose && (
-          <button type="button" className="ink-icon-btn" onClick={onClose} title="Close panel">
-            <X size={15} />
+          <button
+            type="button"
+            className="ink-icon-btn"
+            onClick={onClose}
+            aria-label="Close grounded query panel"
+            title="Close panel"
+          >
+            <X size={15} aria-hidden="true" />
           </button>
         )}
       </header>
@@ -117,6 +127,7 @@ export function GroundedQueryPanel({
           <label className="radio-inline">
             <input
               type="radio"
+              name={`${queryPanelId}-scope`}
               checked={scope === "lecture"}
               onChange={() => setScope("lecture")}
             />
@@ -125,6 +136,7 @@ export function GroundedQueryPanel({
           <label className="radio-inline">
             <input
               type="radio"
+              name={`${queryPanelId}-scope`}
               checked={scope === "course"}
               onChange={() => setScope("course")}
             />
@@ -132,17 +144,21 @@ export function GroundedQueryPanel({
           </label>
         </div>
 
+        <label htmlFor={queryInputId} className="muted-meta">
+          Question or timestamp
+        </label>
         <div className="query-input-box">
-          <Search size={14} />
+          <Search size={14} aria-hidden="true" />
           <input
+            id={queryInputId}
             type="text"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Ask a question or search a timestamp (e.g., 1:04, chaining, smoothness)…"
+            placeholder="Ask a question or search a timestamp (e.g., 1:04, chaining, smoothness)..."
           />
           <button type="submit" className="btn-primary btn-xs" disabled={loading || !question.trim()}>
-            <Send size={13} />
-            {loading ? "Searching…" : "Ask"}
+            <Send size={13} aria-hidden="true" />
+            <span>{loading ? "Searching..." : "Ask"}</span>
           </button>
         </div>
       </form>
@@ -174,7 +190,11 @@ export function GroundedQueryPanel({
         </button>
       </div>
 
-      {error && <p className="error-banner">{error}</p>}
+      {error && (
+        <p className="error-banner" role="alert">
+          {error}
+        </p>
+      )}
 
       {response && (
         <div className="query-result-card">
@@ -192,7 +212,7 @@ export function GroundedQueryPanel({
 
           {response.limitations.length > 0 && (
             <div className="query-limitations">
-              <AlertTriangle size={14} />
+              <Info size={14} aria-hidden="true" />
               <ul>
                 {response.limitations.map((lim) => (
                   <li key={lim}>{lim}</li>
@@ -203,7 +223,7 @@ export function GroundedQueryPanel({
 
           {response.citations.length > 0 && (
             <div className="query-citations-section">
-              <h4>Supporting citations</h4>
+              <h3>Supporting citations</h3>
               <div className="block-citations">
                 {response.citations.map((cite) => (
                   <button
@@ -212,7 +232,7 @@ export function GroundedQueryPanel({
                     className="citation-chip"
                     onClick={() => onCitationClick(cite)}
                   >
-                    <Volume2 size={12} />
+                    <Volume2 size={12} aria-hidden="true" />
                     <span>{cite.label}</span>
                   </button>
                 ))}
@@ -222,7 +242,7 @@ export function GroundedQueryPanel({
 
           {response.clipIds.length > 0 && (
             <div className="query-citations-section">
-              <h4>Playable source clips</h4>
+              <h3>Playable source clips</h3>
               <div className="block-citations">
                 {response.clipIds.map((cid) => {
                   const clip = clips.find((c) => c.id === cid);
@@ -234,7 +254,7 @@ export function GroundedQueryPanel({
                       className="clip-pill"
                       onClick={() => onPlayClip(clip)}
                     >
-                      <Play size={12} />
+                      <Play size={12} aria-hidden="true" />
                       <span>{clip.title}</span>
                     </button>
                   );

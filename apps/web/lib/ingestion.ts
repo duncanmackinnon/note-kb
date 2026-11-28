@@ -12,6 +12,7 @@ import type {
   Exercise,
   Flashcard,
   InkPage,
+  MasteryState,
   NoteBlock,
   NoteDocument,
   Reconstruction,
@@ -22,8 +23,17 @@ import type {
 import { formatTimestamp } from "@note-kb/note-schema";
 import { defaultFocusedVisibility, inferProfessor } from "@note-kb/workflow";
 
+import {
+  type RawSegmentDraft,
+  synthesizeLectureWithAi,
+  transcribeAudioAssetBytes,
+} from "./ai-pipeline";
 import { getLectureMediaDir, mutateStore, readStore } from "./store/local-store";
-import type { StoredLectureRecord, StoredSourceAsset } from "./store/seed-data";
+import type {
+  StoredLectureRecord,
+  StoredSourceAsset,
+  WorkspaceStoreData,
+} from "./store/seed-data";
 
 function runProcess(
   command: string,
@@ -81,59 +91,6 @@ export async function probeMediaDurationMs(filePath: string): Promise<number | n
   }
 }
 
-export async function detectSpeechIntervalsMs(
-  filePath: string,
-  totalDurationMs: number,
-): Promise<Array<{ startMs: number; endMs: number }>> {
-  try {
-    const { stderr } = await runProcess("ffmpeg", [
-      "-nostdin",
-      "-i",
-      filePath,
-      "-af",
-      "silencedetect=noise=-34dB:d=0.55",
-      "-f",
-      "null",
-      "-",
-    ]);
-    const silenceStarts: number[] = [];
-    const silenceEnds: number[] = [];
-    for (const line of stderr.split(/\r?\n/)) {
-      const startMatch = line.match(/silence_start:\s*([0-9.]+)/);
-      if (startMatch?.[1]) {
-        silenceStarts.push(Math.round(Number(startMatch[1]) * 1000));
-      }
-      const endMatch = line.match(/silence_end:\s*([0-9.]+)/);
-      if (endMatch?.[1]) {
-        silenceEnds.push(Math.round(Number(endMatch[1]) * 1000));
-      }
-    }
-
-    const intervals: Array<{ startMs: number; endMs: number }> = [];
-    let cursor = 0;
-    for (let i = 0; i < silenceStarts.length; i += 1) {
-      const sStart = silenceStarts[i]!;
-      if (sStart - cursor >= 900) {
-        intervals.push({ startMs: cursor, endMs: sStart });
-      }
-      cursor = silenceEnds[i] ?? sStart;
-    }
-    if (totalDurationMs - cursor >= 900) {
-      intervals.push({ startMs: cursor, endMs: totalDurationMs });
-    }
-    if (intervals.length > 0) return intervals.slice(0, 60);
-  } catch {
-    // Fallback below if FFmpeg is unavailable
-  }
-
-  const chunkCount = Math.max(1, Math.min(8, Math.ceil(totalDurationMs / 20_000)));
-  const step = Math.max(1000, Math.floor(totalDurationMs / chunkCount));
-  return Array.from({ length: chunkCount }, (_, index) => ({
-    startMs: index * step,
-    endMs: index === chunkCount - 1 ? Math.max((index + 1) * step, totalDurationMs) : (index + 1) * step - 200,
-  }));
-}
-
 export async function cutAudioClipOpus(params: {
   sourcePath: string;
   destinationPath: string;
@@ -164,16 +121,6 @@ export async function cutAudioClipOpus(params: {
     return false;
   }
 }
-
-type RawSegmentDraft = {
-  speakerKey: string;
-  speakerLabel: string;
-  startMs: number;
-  endMs: number;
-  text: string;
-  confidence: number;
-  overlapped?: boolean;
-};
 
 function parseTimestampTokenMs(raw: string): number | null {
   const cleaned = raw.trim().replace(",", ".");
@@ -214,7 +161,6 @@ export function parseStructuredTranscriptText(
   const normalized = rawText.replace(/\r\n/g, "\n").trim();
   if (!normalized) return [];
 
-  // 1. WebVTT / SRT cue blocks
   if (normalized.includes("-->")) {
     const blocks = normalized
       .replace(/^WEBVTT[^\n]*\n+/i, "")
@@ -228,7 +174,9 @@ export function parseStructuredTranscriptText(
       const cueIdx = lines.findIndex((line) => line.includes("-->"));
       if (cueIdx === -1) continue;
       const cueLine = lines[cueIdx]!;
-      const [startToken, endToken] = cueLine.split("-->").map((part) => part.trim().split(/\s+/)[0] ?? "");
+      const [startToken, endToken] = cueLine
+        .split("-->")
+        .map((part) => part.trim().split(/\s+/)[0] ?? "");
       const startMs = parseTimestampTokenMs(startToken ?? "");
       const endMs = parseTimestampTokenMs(endToken ?? "");
       const content = lines
@@ -251,11 +199,15 @@ export function parseStructuredTranscriptText(
     if (drafts.length > 0) return drafts;
   }
 
-  // 2. Timestamped lines like "[02:15] Professor: ..." or "02:15 - ..."
-  const lines = normalized.split("\n").map((l) => l.trim()).filter(Boolean);
+  const lines = normalized
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
   const timestamped: Array<{ startMs: number; speakerLabel: string; body: string }> = [];
   for (const line of lines) {
-    const match = line.match(/^\[?(\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)\]?\s*[-–—]?\s*(.+)$/);
+    const match = line.match(
+      /^\[?(\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)\]?\s*[-\u2013\u2014]?\s*(.+)$/,
+    );
     if (match?.[1] && match[2]) {
       const ms = parseTimestampTokenMs(match[1]);
       if (ms !== null) {
@@ -267,8 +219,12 @@ export function parseStructuredTranscriptText(
   if (timestamped.length > 0) {
     return timestamped.map((entry, idx) => {
       const nextStart = timestamped[idx + 1]?.startMs;
-      const estimatedMs = Math.max(4_000, Math.round((entry.body.split(/\s+/).length / 2.5) * 1000));
-      const endMs = nextStart && nextStart > entry.startMs ? nextStart - 100 : entry.startMs + estimatedMs;
+      const estimatedMs = Math.max(
+        4_000,
+        Math.round((entry.body.split(/\s+/).length / 2.5) * 1000),
+      );
+      const endMs =
+        nextStart && nextStart > entry.startMs ? nextStart - 100 : entry.startMs + estimatedMs;
       return {
         speakerKey: entry.speakerLabel.toUpperCase().replace(/\s+/g, "_"),
         speakerLabel: entry.speakerLabel,
@@ -281,7 +237,6 @@ export function parseStructuredTranscriptText(
     });
   }
 
-  // 3. Plain paragraphs / sentences distributed across lecture duration
   const paragraphs = normalized
     .split(/\n{2,}|\n(?=(?:Professor|Instructor|Student|Speaker)[^:\n]{0,20}:)/i)
     .map((p) => p.replace(/\s+/g, " ").trim())
@@ -318,7 +273,10 @@ export function parseStructuredTranscriptText(
     const wordShare = Math.max(1, body.split(/\s+/).length) / Math.max(1, totalWords);
     const spanMs = Math.max(3_000, Math.round(totalMs * wordShare));
     const startMs = cursorMs;
-    const endMs = idx === chunks.length - 1 ? Math.max(startMs + 2_000, totalMs) : startMs + spanMs - 150;
+    const endMs =
+      idx === chunks.length - 1
+        ? Math.max(startMs + 2_000, totalMs)
+        : startMs + spanMs - 150;
     cursorMs = endMs + 150;
     return {
       speakerKey: speakerLabel.toUpperCase().replace(/\s+/g, "_"),
@@ -332,62 +290,7 @@ export function parseStructuredTranscriptText(
   });
 }
 
-async function tryOpenAiWhisperTranscription(
-  audioAsset: StoredSourceAsset,
-): Promise<RawSegmentDraft[] | null> {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey || !audioAsset.localFilePath || !existsSync(audioAsset.localFilePath)) {
-    return null;
-  }
-  try {
-    const bytes = await readFile(audioAsset.localFilePath);
-    const form = new FormData();
-    form.append(
-      "file",
-      new Blob([bytes], { type: audioAsset.mimeType || "audio/webm" }),
-      audioAsset.fileName,
-    );
-    form.append("model", "whisper-1");
-    form.append("response_format", "verbose_json");
-
-    const response = await fetch("https://api.openai.com/v1/audio/transcriptions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}` },
-      body: form,
-    });
-    if (!response.ok) return null;
-    const payload = (await response.json()) as {
-      segments?: Array<{ start: number; end: number; text: string; avg_logprob?: number }>;
-      text?: string;
-    };
-    if (payload.segments && payload.segments.length > 0) {
-      return payload.segments
-        .filter((seg) => seg.text.trim().length > 0)
-        .map((seg) => ({
-          speakerKey: "SPEAKER_1",
-          speakerLabel: "Instructor",
-          startMs: Math.max(0, Math.round(seg.start * 1000)),
-          endMs: Math.max(Math.round(seg.start * 1000) + 500, Math.round(seg.end * 1000)),
-          text: seg.text.trim(),
-          confidence:
-            typeof seg.avg_logprob === "number"
-              ? Math.max(0.35, Math.min(0.99, Math.exp(seg.avg_logprob)))
-              : 0.9,
-        }));
-    }
-    if (payload.text?.trim()) {
-      return parseStructuredTranscriptText(payload.text);
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function classifyTurnKind(
-  text: string,
-  isProfessor: boolean,
-): TurnKind {
+function classifyTurnKind(text: string, isProfessor: boolean): TurnKind {
   const lowered = text.trim().toLowerCase();
   if (!lowered) return "noise";
   if (
@@ -553,14 +456,16 @@ function buildReconstructionIfObscured(params: {
 
 const STOPWORDS = new Set([
   "about", "above", "after", "again", "against", "all", "also", "always", "among",
-  "because", "been", "before", "being", "between", "both", "could", "does", "doing",
-  "during", "each", "either", "every", "example", "first", "from", "further", "going",
-  "have", "having", "here", "into", "itself", "just", "know", "lecture", "like", "make",
-  "many", "might", "more", "most", "much", "must", "need", "only", "other", "over",
-  "really", "right", "same", "should", "since", "some", "such", "take", "than", "that",
-  "their", "them", "then", "there", "these", "they", "thing", "think", "this", "those",
-  "through", "today", "under", "until", "using", "very", "want", "well", "were", "what",
-  "when", "where", "which", "while", "with", "within", "without", "would", "your",
+  "around", "because", "been", "before", "being", "between", "both", "could", "does",
+  "doing", "during", "each", "either", "every", "example", "first", "from", "further",
+  "going", "have", "having", "here", "however", "important", "instead", "into", "itself",
+  "just", "know", "lecture", "like", "make", "many", "might", "more", "most", "much",
+  "must", "need", "never", "often", "only", "other", "over", "really", "remember",
+  "right", "same", "second", "section", "should", "since", "some", "such", "take",
+  "than", "that", "their", "them", "then", "there", "these", "they", "thing", "think",
+  "this", "those", "through", "today", "under", "until", "using", "very", "want",
+  "well", "were", "what", "when", "where", "which", "while", "with", "within", "without",
+  "would", "your",
 ]);
 
 function extractKeyConcepts(
@@ -569,33 +474,48 @@ function extractKeyConcepts(
   segments: TranscriptSegment[],
 ): { concepts: Concept[]; edges: ConceptEdge[]; topicLabels: string[] } {
   const instructional = segments.filter((s) => !s.collapsedInFocusedView);
-  const termScores = new Map<string, { label: string; count: number; firstSeg: TranscriptSegment; definitionSentence?: string }>();
+  const termScores = new Map<
+    string,
+    { label: string; count: number; firstSeg: TranscriptSegment; definitionSentence?: string }
+  >();
 
   for (const seg of instructional) {
     const text = seg.correctedText;
-    // Detect explicit definitions: "X is/means/refers to ..."
-    const defMatch = text.match(/\b([A-Z][A-Za-z0-9-]{2,}(?:\s+[A-Za-z0-9-]{3,}){0,2})\s+(?:is defined as|refers to|means|is a|are a)\s+([^.?!]{15,180})/);
+    const defMatch = text.match(
+      /\b([A-Z][A-Za-z0-9-]{2,}(?:\s+[A-Za-z0-9-]{3,}){0,2})\s+(?:is defined as|refers to|means|is a|are a)\s+([^.?!]{15,180})/,
+    );
     if (defMatch?.[1] && defMatch[2]) {
       const key = defMatch[1].toLowerCase();
       if (!STOPWORDS.has(key)) {
         const prev = termScores.get(key);
         termScores.set(key, {
           label: defMatch[1],
-          count: (prev?.count ?? 0) + 4,
+          count: (prev?.count ?? 0) + 5,
           firstSeg: prev?.firstSeg ?? seg,
           definitionSentence: `${defMatch[1]} ${text.slice(text.indexOf(defMatch[1]) + defMatch[1].length).split(/[.?!]/)[0] ?? ""}`.trim(),
         });
       }
     }
 
-    // Extract multi-word technical phrases & significant domain nouns
+    const phraseMatches = text.match(/\b[A-Z][A-Za-z0-9-]{2,}\s+[A-Z][A-Za-z0-9-]{2,}\b/g) ?? [];
+    for (const phrase of phraseMatches) {
+      const key = phrase.toLowerCase();
+      if (key.split(/\s+/).some((part) => STOPWORDS.has(part))) continue;
+      const existing = termScores.get(key);
+      termScores.set(key, {
+        label: existing?.label ?? phrase,
+        count: (existing?.count ?? 0) + 3,
+        firstSeg: existing?.firstSeg ?? seg,
+        ...(existing?.definitionSentence ? { definitionSentence: existing.definitionSentence } : {}),
+      });
+    }
+
     const words = text
       .replace(/[^A-Za-z0-9-\s]/g, " ")
       .split(/\s+/)
       .filter((w) => w.length >= 4 && !STOPWORDS.has(w.toLowerCase()));
 
-    for (let i = 0; i < words.length; i += 1) {
-      const w1 = words[i]!;
+    for (const w1 of words) {
       const k1 = w1.toLowerCase();
       const existing = termScores.get(k1);
       termScores.set(k1, {
@@ -691,7 +611,6 @@ function buildSynthesizedArtifacts(params: {
     });
   }
 
-  // Detect any inline or display LaTeX equations in the transcript
   for (const seg of visible) {
     const eqMatch = seg.correctedText.match(/\$\$([^$]+)\$\$|\$([^$\n]{3,80})\$/);
     const latex = (eqMatch?.[1] ?? eqMatch?.[2])?.trim();
@@ -714,7 +633,7 @@ function buildSynthesizedArtifacts(params: {
     citations: [],
   });
 
-  for (const seg of visible.slice(0, 6)) {
+  for (const seg of visible.slice(0, 8)) {
     const lowered = seg.correctedText.toLowerCase();
     if (seg.reconstruction) {
       blocks.push({
@@ -857,14 +776,479 @@ function buildSynthesizedArtifacts(params: {
   return { notes, flashcards };
 }
 
-export async function processLocalLecture(lectureId: string): Promise<{
+async function readAssetBytes(asset: StoredSourceAsset): Promise<Uint8Array | null> {
+  if (asset.localFilePath && existsSync(asset.localFilePath)) {
+    return await readFile(asset.localFilePath);
+  }
+  if (asset.publicUrl && asset.publicUrl.startsWith("https://")) {
+    try {
+      const response = await fetch(asset.publicUrl);
+      if (response.ok) {
+        return new Uint8Array(await response.arrayBuffer());
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export type PipelineOutput = {
+  durationMs: number;
+  professorLabel: string;
+  professorConfidence: number;
+  topicLabels: string[];
+  audioUrl: string | null;
+  segments: TranscriptSegment[];
+  notes: NoteDocument;
+  clips: AudioClipManifest[];
+  mergedConcepts: Concept[];
+  mergedEdges: ConceptEdge[];
+  mergedFlashcards: Flashcard[];
+  newMastery: Record<string, MasteryState>;
+  extractedConceptCount: number;
+};
+
+export async function runLectureProcessingPipeline(params: {
+  storeSnapshot: WorkspaceStoreData;
+  lectureId: string;
+}): Promise<PipelineOutput> {
+  const { storeSnapshot, lectureId } = params;
+  const lecture = storeSnapshot.lectures.find((item) => item.id === lectureId);
+  if (!lecture) {
+    throw new Error("Lecture not found");
+  }
+
+  const audioAsset = [...lecture.sourceAssets]
+    .reverse()
+    .find((asset) => asset.kind === "audio" || asset.kind === "video");
+  const transcriptAsset = [...lecture.sourceAssets]
+    .reverse()
+    .find((asset) => asset.kind === "transcript" || asset.kind === "document");
+
+  let probedDurationMs: number | null = null;
+  if (audioAsset?.localFilePath && existsSync(audioAsset.localFilePath)) {
+    probedDurationMs = await probeMediaDurationMs(audioAsset.localFilePath);
+  }
+
+  let rawText = lecture.rawTranscriptInput?.trim() ?? "";
+  if (!rawText && transcriptAsset) {
+    if (transcriptAsset.textContent?.trim()) {
+      rawText = transcriptAsset.textContent.trim();
+    } else if (transcriptAsset.localFilePath && existsSync(transcriptAsset.localFilePath)) {
+      rawText = (await readFile(transcriptAsset.localFilePath, "utf8")).trim();
+    } else if (transcriptAsset.publicUrl?.startsWith("https://")) {
+      try {
+        const res = await fetch(transcriptAsset.publicUrl);
+        if (res.ok) rawText = (await res.text()).trim();
+      } catch {
+        rawText = "";
+      }
+    }
+  }
+
+  let drafts: RawSegmentDraft[] = [];
+  if (rawText) {
+    drafts = parseStructuredTranscriptText(rawText, probedDurationMs ?? lecture.durationMs);
+  } else if (audioAsset) {
+    const audioBytes = await readAssetBytes(audioAsset);
+    if (audioBytes && audioBytes.byteLength > 0) {
+      const transcribed = await transcribeAudioAssetBytes({
+        bytes: audioBytes,
+        fileName: audioAsset.fileName,
+        mimeType: audioAsset.mimeType,
+      });
+      if (transcribed.segments && transcribed.segments.length > 0) {
+        drafts = transcribed.segments;
+      } else if (transcribed.textOverride) {
+        drafts = parseStructuredTranscriptText(
+          transcribed.textOverride,
+          probedDurationMs ?? lecture.durationMs,
+        );
+      }
+    }
+    if (drafts.length === 0) {
+      throw new Error(
+        "No transcript text is available for this recording yet. Record with live browser speech dictation, attach a .vtt/.srt/.txt transcript, paste lecture text in Source Text, or configure OPENAI_API_KEY / AI Gateway credits for server audio transcription.",
+      );
+    }
+  } else if ((storeSnapshot.transcripts[lectureId] ?? []).length > 0) {
+    const existing = storeSnapshot.transcripts[lectureId]!;
+    drafts = existing.map((seg) => ({
+      speakerKey: seg.speakerId,
+      speakerLabel: seg.speakerLabel,
+      startMs: seg.startMs,
+      endMs: seg.endMs,
+      text: seg.evidenceText,
+      confidence: seg.confidence,
+      overlapped: seg.overlapped,
+    }));
+  } else {
+    throw new Error(
+      "Add source material before processing: attach a .vtt/.srt/.txt transcript, paste lecture notes in Source Text, or record with live browser speech.",
+    );
+  }
+
+  const totalSpeakingMs = drafts.reduce((sum, d) => sum + Math.max(1, d.endMs - d.startMs), 0);
+  const totalDurationMs = Math.max(
+    probedDurationMs ?? 0,
+    lecture.durationMs > 1_000 ? lecture.durationMs : 0,
+    drafts.at(-1)?.endMs ?? 1_000,
+    1_000,
+  );
+
+  const bySpeaker = new Map<string, RawSegmentDraft[]>();
+  for (const draft of drafts) {
+    const list = bySpeaker.get(draft.speakerKey) ?? [];
+    list.push(draft);
+    bySpeaker.set(draft.speakerKey, list);
+  }
+
+  const professorResult = inferProfessor(
+    [...bySpeaker.entries()].map(([speakerId, turns]) => {
+      const speakMs = turns.reduce((s, t) => s + (t.endMs - t.startMs), 0);
+      const firstMs = Math.min(...turns.map((t) => t.startMs));
+      const lastMs = Math.max(...turns.map((t) => t.endMs));
+      const combined = turns.map((t) => t.text).join(" ").toLowerCase();
+      const instructionalHits = [
+        "because",
+        "therefore",
+        "definition",
+        "means",
+        "example",
+        "consider",
+        "notice",
+      ].filter((word) => combined.includes(word)).length;
+      return {
+        speakerId,
+        speakingShare: speakMs / Math.max(1, totalSpeakingMs),
+        averageTurnDurationScore: Math.min(1, speakMs / Math.max(1, turns.length * 15_000)),
+        temporalCoverage: Math.min(1, (lastMs - firstMs) / Math.max(1, totalDurationMs)),
+        instructionalLanguage: Math.min(1, 0.4 + instructionalHits * 0.12),
+        responseToQuestionPattern: 0.5,
+        courseTerminologyDensity: 0.6,
+        historicalVoiceSimilarity: 0,
+      };
+    }),
+  );
+
+  const profKey = professorResult?.speakerId ?? drafts[0]?.speakerKey ?? "SPEAKER_1";
+
+  const segments: TranscriptSegment[] = drafts.map((draft, index) => {
+    const segId = `${lectureId}-seg-${index + 1}`;
+    const isProfessor = draft.speakerKey === profKey;
+    const turnKind = classifyTurnKind(draft.text, isProfessor);
+    const collapsed = !defaultFocusedVisibility(turnKind);
+    const { correctedText, revisions } = applyLightRevision(
+      lectureId,
+      segId,
+      draft.text,
+      draft.startMs,
+      draft.endMs,
+    );
+    const reconstruction = buildReconstructionIfObscured({
+      lectureId,
+      segmentId: segId,
+      text: draft.text,
+      prevText: drafts[index - 1]?.text,
+      nextText: drafts[index + 1]?.text,
+      startMs: draft.startMs,
+      endMs: draft.endMs,
+      confidence: draft.confidence,
+    });
+
+    return {
+      id: segId,
+      lectureId,
+      speakerId: `speaker-${draft.speakerKey.toLowerCase()}`,
+      speakerLabel: draft.speakerLabel || (isProfessor ? "Professor" : "Student"),
+      speakerRole: isProfessor
+        ? (professorResult?.role ?? "professor")
+        : draft.speakerLabel.toLowerCase().includes("student")
+          ? "student"
+          : "unknown",
+      turnKind,
+      startMs: draft.startMs,
+      endMs: draft.endMs,
+      evidenceText: draft.text,
+      correctedText,
+      focusedText: collapsed ? null : correctedText,
+      confidence: draft.confidence,
+      speakerConfidence: isProfessor ? (professorResult?.score ?? 0.9) : 0.82,
+      overlapped: Boolean(draft.overlapped),
+      collapsedInFocusedView: collapsed,
+      revisions,
+      reconstruction,
+      evidence: [
+        {
+          id: `ev-${segId}`,
+          sourceType: "transcript",
+          sourceId: lectureId,
+          label: `${draft.speakerLabel} · ${formatTimestamp(draft.startMs)}`,
+          startMs: draft.startMs,
+          endMs: draft.endMs,
+        },
+      ],
+    };
+  });
+
+  const clips: AudioClipManifest[] = [];
+  const clipCandidates = segments
+    .filter((s) => s.turnKind === "professor_speech" || s.turnKind === "relevant_question")
+    .slice(0, 3);
+
+  for (let i = 0; i < clipCandidates.length; i += 1) {
+    const seg = clipCandidates[i]!;
+    const clipId = `clip-${lectureId.slice(0, 8)}-${i + 1}`;
+    let cloudUrl: string | null = lecture.audioUrl ?? audioAsset?.publicUrl ?? null;
+
+    if (audioAsset?.localFilePath && existsSync(audioAsset.localFilePath)) {
+      const clipDest = path.join(getLectureMediaDir(lectureId), "clips", `${clipId}.opus`);
+      const ok = await cutAudioClipOpus({
+        sourcePath: audioAsset.localFilePath,
+        destinationPath: clipDest,
+        startMs: seg.startMs,
+        endMs: seg.endMs,
+      });
+      if (ok) {
+        cloudUrl = `/api/v1/lectures/${lectureId}/audio?clipId=${clipId}`;
+      }
+    }
+
+    if (cloudUrl) {
+      const digest = createHash("sha256")
+        .update(`${clipId}:${seg.startMs}:${seg.endMs}`)
+        .digest("hex")
+        .slice(0, 16);
+      clips.push({
+        id: clipId,
+        lectureId,
+        title: seg.correctedText.slice(0, 72) + (seg.correctedText.length > 72 ? "…" : ""),
+        startMs: seg.startMs,
+        endMs: seg.endMs,
+        speakerId: seg.speakerId,
+        transcript: seg.correctedText,
+        localObjectKey: null,
+        cloudUrl,
+        checksum: `sha256:${digest}`,
+        conceptIds: [],
+        evidence: seg.evidence,
+      });
+    }
+  }
+
+  let { concepts, edges, topicLabels } = extractKeyConcepts(
+    lecture.courseId,
+    lectureId,
+    segments,
+  );
+
+  const inkPages = storeSnapshot.inkPages[lectureId] ?? [];
+  let { notes, flashcards } = buildSynthesizedArtifacts({
+    courseId: lecture.courseId,
+    lecture,
+    segments,
+    clips,
+    concepts,
+    inkPages,
+  });
+
+  // Optionally upgrade concepts, notes, and flashcards using AI Gateway when active
+  const aiResult = await synthesizeLectureWithAi({
+    lectureTitle: lecture.title,
+    segments: segments.map((s, index) => ({
+      index,
+      speakerLabel: s.speakerLabel,
+      startLabel: formatTimestamp(s.startMs),
+      text: s.correctedText,
+    })),
+  });
+
+  if (aiResult && aiResult.concepts.length > 0) {
+    const segByIdx = (idx: number) => segments[Math.min(segments.length - 1, Math.max(0, idx))]!;
+    const citeForIdx = (idx: number): EvidenceReference => {
+      const seg = segByIdx(idx);
+      return {
+        id: `ai-cite-${seg.id}-${idx}`,
+        sourceType: "transcript",
+        sourceId: lectureId,
+        label: `${seg.speakerLabel} · ${formatTimestamp(seg.startMs)}`,
+        startMs: seg.startMs,
+        endMs: seg.endMs,
+      };
+    };
+
+    const aiConcepts: Concept[] = aiResult.concepts.map((c, idx) => ({
+      id: `concept-${lectureId.slice(0, 8)}-${c.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${idx}`,
+      courseId: lecture.courseId,
+      label: c.label.replace(/\u2014/g, ", "),
+      kind: c.kind,
+      description: c.description.replace(/\u2014/g, ", "),
+      mastery: 0.45,
+      evidence: [citeForIdx(c.segmentIndex)],
+    }));
+
+    const byName = new Map(aiConcepts.map((c) => [c.label.toLowerCase(), c.id]));
+    const aiEdges: ConceptEdge[] = [];
+    for (const edge of aiResult.edges) {
+      const src = byName.get(edge.sourceLabel.toLowerCase());
+      const dst = byName.get(edge.targetLabel.toLowerCase());
+      if (src && dst && src !== dst) {
+        aiEdges.push({
+          id: `edge-${src}-${dst}`,
+          sourceConceptId: src,
+          targetConceptId: dst,
+          kind: edge.kind,
+          confidence: 0.88,
+          evidence: [],
+        });
+      }
+    }
+
+    const aiBlocks: NoteBlock[] = [
+      ...notes.blocks.filter((b) => b.type === "reconstruction" || b.type === "audioClip" || b.type === "equation"),
+      {
+        id: `nb-${lectureId}-ai-h1`,
+        type: "heading",
+        level: 2,
+        text: "Core Definitions & Key Takeaways",
+        citations: [],
+      },
+      ...aiResult.definitions.map((d, i) => ({
+        id: `nb-${lectureId}-aidef-${i}`,
+        type: "definition" as const,
+        term: d.term.replace(/\u2014/g, ", "),
+        definition: d.definition.replace(/\u2014/g, ", "),
+        citations: [citeForIdx(d.segmentIndex)],
+      })),
+      ...aiResult.warnings.map((w, i) => ({
+        id: `nb-${lectureId}-aiwarn-${i}`,
+        type: "warning" as const,
+        title: w.title.replace(/\u2014/g, ", "),
+        body: w.body.replace(/\u2014/g, ", "),
+        citations: [citeForIdx(w.segmentIndex)],
+      })),
+      ...aiResult.examCues.map((c, i) => ({
+        id: `nb-${lectureId}-aicue-${i}`,
+        type: "examCue" as const,
+        body: c.body.replace(/\u2014/g, ", "),
+        explicit: c.explicit,
+        citations: [citeForIdx(c.segmentIndex)],
+      })),
+    ];
+
+    concepts = aiConcepts;
+    edges = aiEdges;
+    topicLabels = aiConcepts.slice(0, 4).map((c) => c.label.toLowerCase());
+    notes = {
+      ...notes,
+      overview: aiResult.overview.replace(/\u2014/g, ", "),
+      learningObjectives: aiResult.learningObjectives.map((s) => s.replace(/\u2014/g, ", ")),
+      summary: aiResult.summary.map((s) => s.replace(/\u2014/g, ", ")),
+      blocks: aiBlocks.length > 0 ? aiBlocks : notes.blocks,
+      glossary: aiConcepts.slice(0, 5).map((c) => ({
+        term: c.label,
+        definition: c.description,
+        conceptId: c.id,
+      })),
+    };
+    if (aiResult.flashcards.length > 0) {
+      flashcards = aiResult.flashcards.map((fc, i) => ({
+        id: `fc-${lectureId}-ai-${i + 1}`,
+        courseId: lecture.courseId,
+        lectureId,
+        conceptId: byName.get(fc.conceptLabel.toLowerCase()) ?? aiConcepts[0]?.id ?? null,
+        kind: fc.kind,
+        front: fc.front.replace(/\u2014/g, ", "),
+        back: fc.back.replace(/\u2014/g, ", "),
+        citations: [citeForIdx(fc.segmentIndex)],
+      }));
+    }
+  }
+
+  const existingConcepts = [...(storeSnapshot.concepts[lecture.courseId] ?? [])];
+  const byLabel = new Map(existingConcepts.map((c) => [c.label.toLowerCase(), c]));
+  const idRemap = new Map<string, string>();
+  const newMastery: Record<string, MasteryState> = {};
+
+  for (const concept of concepts) {
+    const prev = byLabel.get(concept.label.toLowerCase());
+    if (prev) {
+      idRemap.set(concept.id, prev.id);
+    } else {
+      existingConcepts.push(concept);
+      byLabel.set(concept.label.toLowerCase(), concept);
+      idRemap.set(concept.id, concept.id);
+      newMastery[concept.id] = {
+        conceptId: concept.id,
+        label: concept.label,
+        mastery: concept.mastery ?? 0.45,
+        confidence: 0.55,
+        lastReviewedAt: null,
+        dueAt: new Date().toISOString(),
+        prerequisiteGapIds: [],
+        commonErrors: [],
+      };
+    }
+  }
+
+  const mergedEdges = [...(storeSnapshot.conceptEdges[lecture.courseId] ?? [])];
+  for (const edge of edges) {
+    const src = idRemap.get(edge.sourceConceptId) ?? edge.sourceConceptId;
+    const dst = idRemap.get(edge.targetConceptId) ?? edge.targetConceptId;
+    if (
+      src !== dst &&
+      !mergedEdges.some(
+        (e) => e.sourceConceptId === src && e.targetConceptId === dst && e.kind === edge.kind,
+      )
+    ) {
+      mergedEdges.push({ ...edge, sourceConceptId: src, targetConceptId: dst });
+    }
+  }
+
+  const otherFlashcards = (storeSnapshot.flashcards[lecture.courseId] ?? []).filter(
+    (fc) => fc.lectureId !== lectureId,
+  );
+  const mergedFlashcards = [
+    ...otherFlashcards,
+    ...flashcards.map((fc) => ({
+      ...fc,
+      conceptId: fc.conceptId ? (idRemap.get(fc.conceptId) ?? fc.conceptId) : null,
+    })),
+  ];
+
+  const professorLabel =
+    segments.find((s) => s.speakerRole === "professor" || s.speakerRole === "likely_professor")
+      ?.speakerLabel ?? "Instructor";
+
+  return {
+    durationMs: totalDurationMs,
+    professorLabel,
+    professorConfidence: professorResult?.score ?? 0.9,
+    topicLabels,
+    audioUrl: lecture.audioUrl ?? audioAsset?.publicUrl ?? null,
+    segments,
+    notes,
+    clips,
+    mergedConcepts: existingConcepts,
+    mergedEdges,
+    mergedFlashcards,
+    newMastery,
+    extractedConceptCount: concepts.length,
+  };
+}
+
+export async function processLocalLecture(
+  lectureId: string,
+  workspaceId?: string,
+): Promise<{
   status: "ready" | "failed";
   segmentCount: number;
   clipCount: number;
   conceptCount: number;
   error?: string;
 }> {
-  const storeSnapshot = await readStore();
+  const storeSnapshot = await readStore(workspaceId);
   const lecture = storeSnapshot.lectures.find((item) => item.id === lectureId);
   if (!lecture) {
     throw new Error("Lecture not found");
@@ -879,243 +1263,10 @@ export async function processLocalLecture(lectureId: string): Promise<{
       target.processingError = null;
       target.updatedAt = new Date().toISOString();
     }
-  });
+  }, workspaceId);
 
   try {
-    const audioAsset = [...lecture.sourceAssets]
-      .reverse()
-      .find((asset) => asset.kind === "audio" || asset.kind === "video");
-    const transcriptAsset = [...lecture.sourceAssets]
-      .reverse()
-      .find((asset) => asset.kind === "transcript" || asset.kind === "document");
-
-    let probedDurationMs: number | null = null;
-    if (audioAsset?.localFilePath && existsSync(audioAsset.localFilePath)) {
-      probedDurationMs = await probeMediaDurationMs(audioAsset.localFilePath);
-    }
-
-    let rawText = lecture.rawTranscriptInput?.trim() ?? "";
-    if (!rawText && transcriptAsset?.localFilePath && existsSync(transcriptAsset.localFilePath)) {
-      rawText = (await readFile(transcriptAsset.localFilePath, "utf8")).trim();
-    }
-
-    let drafts: RawSegmentDraft[] = [];
-    if (rawText) {
-      drafts = parseStructuredTranscriptText(rawText, probedDurationMs ?? lecture.durationMs);
-    } else if (audioAsset) {
-      const apiTranscribed = await tryOpenAiWhisperTranscription(audioAsset);
-      if (apiTranscribed && apiTranscribed.length > 0) {
-        drafts = apiTranscribed;
-      } else {
-        const effectiveDuration = probedDurationMs ?? Math.max(lecture.durationMs, 15_000);
-        const intervals =
-          audioAsset.localFilePath && existsSync(audioAsset.localFilePath)
-            ? await detectSpeechIntervalsMs(audioAsset.localFilePath, effectiveDuration)
-            : [{ startMs: 0, endMs: effectiveDuration }];
-
-        const inkStrokes = (storeSnapshot.inkPages[lectureId] ?? []).flatMap((p) => p.strokes);
-        drafts = intervals.map((interval, index) => {
-          const nearbyStrokes = inkStrokes.filter(
-            (s) =>
-              typeof s.lectureTimestampMs === "number" &&
-              s.lectureTimestampMs >= interval.startMs - 2_000 &&
-              s.lectureTimestampMs <= interval.endMs + 2_000,
-          );
-          const inkNote =
-            nearbyStrokes.length > 0
-              ? ` (${nearbyStrokes.length} handwritten stroke(s) anchored in this window.)`
-              : "";
-          return {
-            speakerKey: "SPEAKER_1",
-            speakerLabel: "Recorded Speaker",
-            startMs: interval.startMs,
-            endMs: interval.endMs,
-            text: `[Acoustic speech segment ${index + 1} detected ${formatTimestamp(interval.startMs)}–${formatTimestamp(interval.endMs)}. Attach a .vtt/.srt/.txt transcript or set OPENAI_API_KEY for verbatim ASR.]${inkNote}`,
-            confidence: 0.72,
-          };
-        });
-      }
-    } else if ((storeSnapshot.transcripts[lectureId] ?? []).length > 0) {
-      // Re-processing an already populated lecture
-      const existing = storeSnapshot.transcripts[lectureId]!;
-      drafts = existing.map((seg) => ({
-        speakerKey: seg.speakerId,
-        speakerLabel: seg.speakerLabel,
-        startMs: seg.startMs,
-        endMs: seg.endMs,
-        text: seg.evidenceText,
-        confidence: seg.confidence,
-        overlapped: seg.overlapped,
-      }));
-    } else {
-      throw new Error(
-        "Attach an audio recording or upload/paste lecture transcript text before processing.",
-      );
-    }
-
-    const totalSpeakingMs = drafts.reduce(
-      (sum, d) => sum + Math.max(1, d.endMs - d.startMs),
-      0,
-    );
-    const totalDurationMs = Math.max(
-      probedDurationMs ?? 0,
-      drafts.at(-1)?.endMs ?? 1_000,
-      1_000,
-    );
-
-    const bySpeaker = new Map<string, RawSegmentDraft[]>();
-    for (const draft of drafts) {
-      const list = bySpeaker.get(draft.speakerKey) ?? [];
-      list.push(draft);
-      bySpeaker.set(draft.speakerKey, list);
-    }
-
-    const professorResult = inferProfessor(
-      [...bySpeaker.entries()].map(([speakerId, turns]) => {
-        const speakMs = turns.reduce((s, t) => s + (t.endMs - t.startMs), 0);
-        const firstMs = Math.min(...turns.map((t) => t.startMs));
-        const lastMs = Math.max(...turns.map((t) => t.endMs));
-        const combined = turns.map((t) => t.text).join(" ").toLowerCase();
-        const instructionalHits = [
-          "because",
-          "therefore",
-          "definition",
-          "means",
-          "example",
-          "consider",
-          "notice",
-        ].filter((word) => combined.includes(word)).length;
-        return {
-          speakerId,
-          speakingShare: speakMs / Math.max(1, totalSpeakingMs),
-          averageTurnDurationScore: Math.min(1, speakMs / Math.max(1, turns.length * 15_000)),
-          temporalCoverage: Math.min(1, (lastMs - firstMs) / Math.max(1, totalDurationMs)),
-          instructionalLanguage: Math.min(1, 0.4 + instructionalHits * 0.12),
-          responseToQuestionPattern: 0.5,
-          courseTerminologyDensity: 0.6,
-          historicalVoiceSimilarity: 0,
-        };
-      }),
-    );
-
-    const profKey = professorResult?.speakerId ?? drafts[0]?.speakerKey ?? "SPEAKER_1";
-
-    const segments: TranscriptSegment[] = drafts.map((draft, index) => {
-      const segId = `${lectureId}-seg-${index + 1}`;
-      const isProfessor = draft.speakerKey === profKey;
-      const turnKind = classifyTurnKind(draft.text, isProfessor);
-      const collapsed = !defaultFocusedVisibility(turnKind);
-      const { correctedText, revisions } = applyLightRevision(
-        lectureId,
-        segId,
-        draft.text,
-        draft.startMs,
-        draft.endMs,
-      );
-      const reconstruction = buildReconstructionIfObscured({
-        lectureId,
-        segmentId: segId,
-        text: draft.text,
-        prevText: drafts[index - 1]?.text,
-        nextText: drafts[index + 1]?.text,
-        startMs: draft.startMs,
-        endMs: draft.endMs,
-        confidence: draft.confidence,
-      });
-
-      return {
-        id: segId,
-        lectureId,
-        speakerId: `speaker-${draft.speakerKey.toLowerCase()}`,
-        speakerLabel: draft.speakerLabel || (isProfessor ? "Professor" : "Student"),
-        speakerRole: isProfessor
-          ? (professorResult?.role ?? "professor")
-          : draft.speakerLabel.toLowerCase().includes("student")
-            ? "student"
-            : "unknown",
-        turnKind,
-        startMs: draft.startMs,
-        endMs: draft.endMs,
-        evidenceText: draft.text,
-        correctedText,
-        focusedText: collapsed ? null : correctedText,
-        confidence: draft.confidence,
-        speakerConfidence: isProfessor ? (professorResult?.score ?? 0.9) : 0.82,
-        overlapped: Boolean(draft.overlapped),
-        collapsedInFocusedView: collapsed,
-        revisions,
-        reconstruction,
-        evidence: [
-          {
-            id: `ev-${segId}`,
-            sourceType: "transcript",
-            sourceId: lectureId,
-            label: `${draft.speakerLabel} · ${formatTimestamp(draft.startMs)}`,
-            startMs: draft.startMs,
-            endMs: draft.endMs,
-          },
-        ],
-      };
-    });
-
-    // Cut up to 3 real audio clips if local audio exists
-    const clips: AudioClipManifest[] = [];
-    const clipCandidates = segments
-      .filter((s) => s.turnKind === "professor_speech" || s.turnKind === "relevant_question")
-      .slice(0, 3);
-
-    for (let i = 0; i < clipCandidates.length; i += 1) {
-      const seg = clipCandidates[i]!;
-      const clipId = `clip-${lectureId.slice(0, 8)}-${i + 1}`;
-      let cloudUrl: string | null = lecture.audioUrl ?? audioAsset?.publicUrl ?? null;
-
-      if (audioAsset?.localFilePath && existsSync(audioAsset.localFilePath)) {
-        const clipDest = path.join(getLectureMediaDir(lectureId), "clips", `${clipId}.opus`);
-        const ok = await cutAudioClipOpus({
-          sourcePath: audioAsset.localFilePath,
-          destinationPath: clipDest,
-          startMs: seg.startMs,
-          endMs: seg.endMs,
-        });
-        if (ok) {
-          cloudUrl = `/api/v1/lectures/${lectureId}/audio?clipId=${clipId}`;
-        }
-      }
-
-      if (cloudUrl) {
-        const digest = createHash("sha256").update(`${clipId}:${seg.startMs}:${seg.endMs}`).digest("hex").slice(0, 16);
-        clips.push({
-          id: clipId,
-          lectureId,
-          title: seg.correctedText.slice(0, 72) + (seg.correctedText.length > 72 ? "…" : ""),
-          startMs: seg.startMs,
-          endMs: seg.endMs,
-          speakerId: seg.speakerId,
-          transcript: seg.correctedText,
-          localObjectKey: null,
-          cloudUrl,
-          checksum: `sha256:${digest}`,
-          conceptIds: [],
-          evidence: seg.evidence,
-        });
-      }
-    }
-
-    const { concepts, edges, topicLabels } = extractKeyConcepts(
-      lecture.courseId,
-      lectureId,
-      segments,
-    );
-
-    const inkPages = storeSnapshot.inkPages[lectureId] ?? [];
-    const { notes, flashcards } = buildSynthesizedArtifacts({
-      courseId: lecture.courseId,
-      lecture,
-      segments,
-      clips,
-      concepts,
-      inkPages,
-    });
+    const output = await runLectureProcessingPipeline({ storeSnapshot, lectureId });
 
     await mutateStore((draft) => {
       const target = draft.lectures.find((item) => item.id === lectureId);
@@ -1125,80 +1276,32 @@ export async function processLocalLecture(lectureId: string): Promise<{
       target.processingProgress = 1;
       target.processingStage = "completed";
       target.processingError = null;
-      target.durationMs = totalDurationMs;
-      target.professorLabel =
-        segments.find((s) => s.speakerRole === "professor" || s.speakerRole === "likely_professor")
-          ?.speakerLabel ?? "Instructor";
-      target.professorConfidence = professorResult?.score ?? 0.9;
-      target.topicLabels = topicLabels;
-      target.transcriptSegmentCount = segments.length;
-      if (!target.audioUrl && audioAsset?.publicUrl) {
-        target.audioUrl = audioAsset.publicUrl;
+      target.durationMs = output.durationMs;
+      target.professorLabel = output.professorLabel;
+      target.professorConfidence = output.professorConfidence;
+      target.topicLabels = output.topicLabels;
+      target.transcriptSegmentCount = output.segments.length;
+      if (!target.audioUrl && output.audioUrl) {
+        target.audioUrl = output.audioUrl;
       }
       target.updatedAt = new Date().toISOString();
 
-      draft.transcripts[lectureId] = segments;
-      draft.notes[lectureId] = notes;
-      draft.clips[lectureId] = clips;
-
-      // Merge newly extracted course concepts without duplicating labels
-      const existingConcepts = draft.concepts[lecture.courseId] ?? [];
-      const byLabel = new Map(existingConcepts.map((c) => [c.label.toLowerCase(), c]));
-      const idRemap = new Map<string, string>();
-      for (const concept of concepts) {
-        const prev = byLabel.get(concept.label.toLowerCase());
-        if (prev) {
-          idRemap.set(concept.id, prev.id);
-        } else {
-          existingConcepts.push(concept);
-          byLabel.set(concept.label.toLowerCase(), concept);
-          idRemap.set(concept.id, concept.id);
-          draft.mastery[concept.id] = {
-            conceptId: concept.id,
-            label: concept.label,
-            mastery: concept.mastery ?? 0.45,
-            confidence: 0.55,
-            lastReviewedAt: null,
-            dueAt: new Date().toISOString(),
-            prerequisiteGapIds: [],
-            commonErrors: [],
-          };
-        }
+      draft.transcripts[lectureId] = output.segments;
+      draft.notes[lectureId] = output.notes;
+      draft.clips[lectureId] = output.clips;
+      draft.concepts[lecture.courseId] = output.mergedConcepts;
+      draft.conceptEdges[lecture.courseId] = output.mergedEdges;
+      draft.flashcards[lecture.courseId] = output.mergedFlashcards;
+      for (const [cid, state] of Object.entries(output.newMastery)) {
+        if (!draft.mastery[cid]) draft.mastery[cid] = state;
       }
-      draft.concepts[lecture.courseId] = existingConcepts;
-
-      const existingEdges = draft.conceptEdges[lecture.courseId] ?? [];
-      for (const edge of edges) {
-        const src = idRemap.get(edge.sourceConceptId) ?? edge.sourceConceptId;
-        const dst = idRemap.get(edge.targetConceptId) ?? edge.targetConceptId;
-        if (
-          src !== dst &&
-          !existingEdges.some(
-            (e) => e.sourceConceptId === src && e.targetConceptId === dst && e.kind === edge.kind,
-          )
-        ) {
-          existingEdges.push({ ...edge, sourceConceptId: src, targetConceptId: dst });
-        }
-      }
-      draft.conceptEdges[lecture.courseId] = existingEdges;
-
-      const otherFlashcards = (draft.flashcards[lecture.courseId] ?? []).filter(
-        (fc) => fc.lectureId !== lectureId,
-      );
-      draft.flashcards[lecture.courseId] = [
-        ...otherFlashcards,
-        ...flashcards.map((fc) => ({
-          ...fc,
-          conceptId: fc.conceptId ? (idRemap.get(fc.conceptId) ?? fc.conceptId) : null,
-        })),
-      ];
-    });
+    }, workspaceId);
 
     return {
       status: "ready",
-      segmentCount: segments.length,
-      clipCount: clips.length,
-      conceptCount: concepts.length,
+      segmentCount: output.segments.length,
+      clipCount: output.clips.length,
+      conceptCount: output.extractedConceptCount,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Processing failed";
@@ -1210,7 +1313,7 @@ export async function processLocalLecture(lectureId: string): Promise<{
         target.processingError = message;
         target.updatedAt = new Date().toISOString();
       }
-    });
+    }, workspaceId);
     return { status: "failed", segmentCount: 0, clipCount: 0, conceptCount: 0, error: message };
   }
 }

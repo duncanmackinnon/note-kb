@@ -30,6 +30,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -92,6 +93,7 @@ export function InkNotebook({
   linkContext,
   onPagesChange,
 }: InkNotebookProps) {
+  const templateSelectId = useId();
   const [pages, setPages] = useState<InkPage[]>(() =>
     initialPages.length > 0
       ? initialPages
@@ -421,38 +423,42 @@ export function InkNotebook({
         <div className="ink-tool-group">
           <button
             type="button"
+            aria-pressed={tool === "pen"}
             className={`ink-tool-btn ${tool === "pen" ? "active" : ""}`}
             onClick={() => setTool("pen")}
             title="Stylus Pen"
           >
-            <PenLine size={15} />
+            <PenLine size={15} aria-hidden="true" />
             <span>Pen</span>
           </button>
           <button
             type="button"
+            aria-pressed={tool === "highlighter"}
             className={`ink-tool-btn ${tool === "highlighter" ? "active" : ""}`}
             onClick={() => setTool("highlighter")}
             title="Highlighter"
           >
-            <Highlighter size={15} />
+            <Highlighter size={15} aria-hidden="true" />
             <span>Highlight</span>
           </button>
           <button
             type="button"
+            aria-pressed={tool === "eraser"}
             className={`ink-tool-btn ${tool === "eraser" ? "active" : ""}`}
             onClick={() => setTool("eraser")}
             title="Stroke Eraser"
           >
-            <Eraser size={15} />
+            <Eraser size={15} aria-hidden="true" />
             <span>Erase</span>
           </button>
           <button
             type="button"
+            aria-pressed={tool === "select"}
             className={`ink-tool-btn ${tool === "select" ? "active" : ""}`}
             onClick={() => setTool("select")}
             title="Tap any stroke to jump audio to when it was written"
           >
-            <MousePointerClick size={15} />
+            <MousePointerClick size={15} aria-hidden="true" />
             <span>Audio Seek</span>
           </button>
         </div>
@@ -465,6 +471,7 @@ export function InkNotebook({
                   key={swatch.value}
                   type="button"
                   aria-label={swatch.label}
+                  aria-pressed={activeColorValue === swatch.value}
                   className={`ink-swatch ${activeColorValue === swatch.value ? "active" : ""}`}
                   style={{ backgroundColor: swatch.value }}
                   onClick={() =>
@@ -481,6 +488,7 @@ export function InkNotebook({
                   <button
                     key={w.value}
                     type="button"
+                    aria-pressed={Math.abs(penWidth - w.value) < 0.2}
                     className={`ink-width-btn ${Math.abs(penWidth - w.value) < 0.2 ? "active" : ""}`}
                     onClick={() => setPenWidth(w.value)}
                   >
@@ -493,8 +501,11 @@ export function InkNotebook({
         )}
 
         <div className="ink-tool-group">
+          <label htmlFor={templateSelectId} className="muted-meta">
+            Paper
+          </label>
           <select
-            aria-label="Paper template"
+            id={templateSelectId}
             className="ink-template-select"
             value={currentPage.paperTemplate}
             onChange={(e) =>
@@ -515,43 +526,48 @@ export function InkNotebook({
             className="ink-icon-btn"
             onClick={handleUndo}
             disabled={currentPage.strokes.length === 0}
+            aria-label="Undo stroke"
             title="Undo stroke"
           >
-            <Undo2 size={15} />
+            <Undo2 size={15} aria-hidden="true" />
           </button>
           <button
             type="button"
             className="ink-icon-btn"
             onClick={handleRedo}
             disabled={redoStack.length === 0}
+            aria-label="Redo stroke"
             title="Redo stroke"
           >
-            <Redo2 size={15} />
+            <Redo2 size={15} aria-hidden="true" />
           </button>
           <button
             type="button"
             className="ink-icon-btn"
             onClick={() => setZoom((z) => Math.max(0.75, Math.round((z - 0.15) * 100) / 100))}
+            aria-label="Zoom out notebook page"
             title="Zoom out"
           >
-            <ZoomOut size={15} />
+            <ZoomOut size={15} aria-hidden="true" />
           </button>
           <span className="ink-zoom-label">{Math.round(zoom * 100)}%</span>
           <button
             type="button"
             className="ink-icon-btn"
             onClick={() => setZoom((z) => Math.min(1.6, Math.round((z + 0.15) * 100) / 100))}
+            aria-label="Zoom in notebook page"
             title="Zoom in"
           >
-            <ZoomIn size={15} />
+            <ZoomIn size={15} aria-hidden="true" />
           </button>
           <button
             type="button"
             className="ink-icon-btn"
             onClick={handleExportPng}
+            aria-label="Export page as PNG"
             title="Export page as PNG"
           >
-            <Download size={15} />
+            <Download size={15} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -562,9 +578,10 @@ export function InkNotebook({
                 updateCurrentPage((page) => ({ ...page, strokes: [] }));
               }
             }}
+            aria-label="Clear current page"
             title="Clear current page"
           >
-            <Trash2 size={15} />
+            <Trash2 size={15} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -590,7 +607,7 @@ export function InkNotebook({
             </button>
           ))}
           <button type="button" className="ink-page-add" onClick={handleAddPage}>
-            <Plus size={14} />
+            <Plus size={14} aria-hidden="true" />
             <span>Add page</span>
           </button>
         </div>
@@ -604,7 +621,7 @@ export function InkNotebook({
           )}
           <span className={`ink-save-badge ${saveState}`}>
             {saveState === "saving"
-              ? "Saving…"
+              ? "Saving..."
               : saveState === "saved"
                 ? "Synced"
                 : "Saved locally"}
@@ -632,8 +649,8 @@ export function InkNotebook({
                 className="btn-secondary btn-xs"
                 onClick={() => linkContext.onSeekAudioMs?.(selectedStroke.lectureTimestampMs!)}
               >
-                <Volume2 size={13} />
-                Play @ {formatTimestamp(selectedStroke.lectureTimestampMs)}
+                <Volume2 size={13} aria-hidden="true" />
+                <span>Play @ {formatTimestamp(selectedStroke.lectureTimestampMs)}</span>
               </button>
             )}
             <button
@@ -641,8 +658,8 @@ export function InkNotebook({
               className="btn-ghost btn-xs"
               onClick={() => setSelectedStrokeId(null)}
             >
-              <RotateCcw size={12} />
-              Deselect
+              <RotateCcw size={12} aria-hidden="true" />
+              <span>Deselect</span>
             </button>
           </div>
         </div>
@@ -653,15 +670,19 @@ export function InkNotebook({
           className="ink-sheet-frame"
           style={{
             width: `${Math.round(PAGE_WIDTH * zoom)}px`,
-            height: `${Math.round(PAGE_HEIGHT * zoom)}px`,
+            maxWidth: "100%",
+            aspectRatio: `${PAGE_WIDTH} / ${PAGE_HEIGHT}`,
           }}
         >
           <canvas
             ref={canvasRef}
             className={`ink-canvas tool-${tool}`}
+            aria-label="Stylus lecture notebook page"
             style={{
-              width: `${Math.round(PAGE_WIDTH * zoom)}px`,
-              height: `${Math.round(PAGE_HEIGHT * zoom)}px`,
+              width: "100%",
+              height: "auto",
+              aspectRatio: `${PAGE_WIDTH} / ${PAGE_HEIGHT}`,
+              display: "block",
             }}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}

@@ -1,10 +1,19 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 
 import {
-  isSupabaseCloudMode,
+  registerRemoteBlobAssetForLecture,
+  removeSourceAssetFromLecture,
   storeUploadedFileForLecture,
 } from "@/lib/repository";
-import { createClient } from "@/utils/supabase/server";
+
+const remoteAssetSchema = z.object({
+  fileName: z.string().min(1).max(260),
+  mimeType: z.string().min(1).max(120),
+  byteSize: z.number().int().nonnegative(),
+  url: z.string().url(),
+  durationMs: z.number().int().positive().max(86_400_000).optional(),
+});
 
 export async function POST(
   request: Request,
@@ -13,169 +22,90 @@ export async function POST(
   const { lectureId } = await context.params;
   const contentType = request.headers.get("content-type") ?? "";
 
-  // Direct multipart upload (used in local persistence mode for recorded & uploaded media/transcripts)
-  if (contentType.includes("multipart/form-data")) {
-    const formData = await request.formData();
-    const file = formData.get("file");
-    if (!(file instanceof File)) {
-      return NextResponse.json({ error: "Expected a file field" }, { status: 400 });
-    }
-    const arrayBuffer = await file.arrayBuffer();
-    try {
-      const saved = await storeUploadedFileForLecture({
-        lectureId,
-        fileName: file.name || "recording.webm",
-        mimeType: file.type || "application/octet-stream",
-        bytes: new Uint8Array(arrayBuffer),
-      });
-      return NextResponse.json(
-        {
-          data: {
-            mode: "local",
-            assetId: saved.assetId,
-            audioUrl: saved.audioUrl,
-            fileName: file.name,
-            byteSize: arrayBuffer.byteLength,
-          },
-        },
-        { status: 201 },
-      );
-    } catch (err) {
-      return NextResponse.json(
-        { error: err instanceof Error ? err.message : "Upload failed" },
-        { status: 404 },
-      );
-    }
+  if (!contentType.includes("multipart/form-data")) {
+    return NextResponse.json({ error: "Expected multipart/form-data upload" }, { status: 400 });
   }
 
-  // Signed upload handshake (Supabase Storage cloud mode)
-  const body = (await request.json()) as {
-    workspaceId?: string;
-    fileName?: string;
-    mimeType?: string;
-    byteSize?: number;
-    sha256?: string;
-  };
-  if (
-    !body.workspaceId ||
-    !body.fileName ||
-    !body.mimeType ||
-    !body.byteSize ||
-    !body.sha256
-  ) {
-    return NextResponse.json({ error: "Missing upload metadata" }, { status: 400 });
+  const formData = await request.formData();
+  const file = formData.get("file");
+  const rawDuration = formData.get("durationMs");
+  const parsedDuration =
+    typeof rawDuration === "string" && Number.isFinite(Number(rawDuration))
+      ? Math.round(Number(rawDuration))
+      : undefined;
+
+  if (!(file instanceof File)) {
+    return NextResponse.json({ error: "Expected a file field" }, { status: 400 });
   }
 
-  const safeFileName = body.fileName.replace(/[^a-zA-Z0-9._-]+/g, "-");
-  const objectPath = `${body.workspaceId}/${lectureId}/${crypto.randomUUID()}-${safeFileName}`;
-
-  if (!isSupabaseCloudMode()) {
-    return NextResponse.json({
-      data: {
-        mode: "local",
-        uploadEndpoint: `/api/v1/lectures/${lectureId}/uploads`,
-        objectPath,
-      },
+  const arrayBuffer = await file.arrayBuffer();
+  try {
+    const saved = await storeUploadedFileForLecture({
+      lectureId,
+      fileName: file.name || "recording.webm",
+      mimeType: file.type || "application/octet-stream",
+      bytes: new Uint8Array(arrayBuffer),
+      durationMs: parsedDuration,
     });
+    return NextResponse.json(
+      {
+        data: {
+          assetId: saved.assetId,
+          audioUrl: saved.audioUrl,
+          fileName: file.name,
+          byteSize: arrayBuffer.byteLength,
+        },
+      },
+      { status: 201 },
+    );
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Upload failed" },
+      { status: 404 },
+    );
   }
-
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-  }
-  const { data: lecture, error: lectureError } = await supabase
-    .from("lectures")
-    .select("id, workspace_id")
-    .eq("id", lectureId)
-    .eq("workspace_id", body.workspaceId)
-    .maybeSingle();
-  if (lectureError || !lecture) {
-    return NextResponse.json({ error: "Lecture not found" }, { status: 404 });
-  }
-
-  const bucket = "raw-audio-temp";
-  const { data, error } = await supabase.storage
-    .from(bucket)
-    .createSignedUploadUrl(objectPath);
-  if (error) return NextResponse.json({ error: error.message }, { status: 400 });
-
-  return NextResponse.json({
-    data: {
-      mode: "live",
-      bucket,
-      objectPath,
-      token: data.token,
-      expiresInSeconds: 7200,
-    },
-  });
 }
 
 export async function PATCH(
   request: Request,
   context: { params: Promise<{ lectureId: string }> },
 ) {
-  if (!isSupabaseCloudMode()) {
-    return NextResponse.json({ error: "Cloud upload completion requires Supabase mode" }, { status: 400 });
-  }
   const { lectureId } = await context.params;
-  const body = (await request.json()) as {
-    workspaceId?: string;
-    fileName?: string;
-    mimeType?: string;
-    byteSize?: number;
-    sha256?: string;
-    bucket?: string;
-    objectPath?: string;
-  };
-  if (
-    !body.workspaceId ||
-    !body.fileName ||
-    !body.mimeType ||
-    !body.byteSize ||
-    !body.sha256 ||
-    body.bucket !== "raw-audio-temp" ||
-    !body.objectPath?.startsWith(`${body.workspaceId}/${lectureId}/`)
-  ) {
-    return NextResponse.json({ error: "Invalid upload completion" }, { status: 400 });
+  const parsed = remoteAssetSchema.safeParse(await request.json());
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Invalid uploaded asset payload", details: parsed.error.flatten() },
+      { status: 400 },
+    );
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  try {
+    const asset = await registerRemoteBlobAssetForLecture({
+      lectureId,
+      ...parsed.data,
+    });
+    return NextResponse.json({ data: asset }, { status: 201 });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Could not attach asset" },
+      { status: 404 },
+    );
   }
-  const { data: lecture } = await supabase
-    .from("lectures")
-    .select("course_id")
-    .eq("id", lectureId)
-    .eq("workspace_id", body.workspaceId)
-    .maybeSingle();
-  if (!lecture) {
-    return NextResponse.json({ error: "Lecture not found" }, { status: 404 });
-  }
+}
 
-  const { data, error } = await supabase
-    .from("source_assets")
-    .insert({
-      workspace_id: body.workspaceId,
-      course_id: lecture.course_id,
-      lecture_id: lectureId,
-      kind: body.mimeType.startsWith("video/") ? "video" : "audio",
-      file_name: body.fileName,
-      mime_type: body.mimeType,
-      storage_bucket: body.bucket,
-      storage_path: body.objectPath,
-      byte_size: body.byteSize,
-      sha256: body.sha256,
-      retention_expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-    })
-    .select("id")
-    .single();
-  if (error) return NextResponse.json({ error: error.message }, { status: 400 });
-  return NextResponse.json({ data }, { status: 201 });
+export async function DELETE(
+  request: Request,
+  context: { params: Promise<{ lectureId: string }> },
+) {
+  const { lectureId } = await context.params;
+  const { searchParams } = new URL(request.url);
+  const assetId = searchParams.get("assetId");
+  if (!assetId) {
+    return NextResponse.json({ error: "assetId is required" }, { status: 400 });
+  }
+  const removed = await removeSourceAssetFromLecture({ lectureId, assetId });
+  if (!removed) {
+    return NextResponse.json({ error: "Source asset not found" }, { status: 404 });
+  }
+  return NextResponse.json({ data: { deleted: true } });
 }

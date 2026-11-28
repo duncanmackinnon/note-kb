@@ -730,14 +730,14 @@ baseline is inadequate:
 | Anthropic | `ANTHROPIC_API_KEY` | Alternative generation/adjudication provider |
 | OpenAI | `OPENAI_API_KEY` | Alternative generation, embedding, or transcription provider |
 | Cohere | `COHERE_API_KEY` | Alternative reranking provider |
-| pyannoteAI paid API | — | Open-source pyannote on Modal is the initial path |
-| AWS, Azure, or GCP compute | — | Railway and Modal cover the initial deployment |
-| Docker Hub | — | Railway can build from the GitHub repository |
-| Redis | — | Temporal and Postgres queues already provide orchestration paths |
-| Google/GitHub OAuth apps | — | Email authentication is the first Auth flow |
-| Twilio | — | Phone authentication is not in the first release |
-| Apple/Google developer accounts | — | Mobile clients are deferred |
-| Stripe | — | Billing and subscriptions are not yet part of the product |
+| pyannoteAI paid API | None | Open-source pyannote on Modal is the initial path |
+| AWS, Azure, or GCP compute | None | Railway and Modal cover the initial deployment |
+| Docker Hub | None | Railway can build from the GitHub repository |
+| Redis | None | Temporal and Postgres queues already provide orchestration paths |
+| Google/GitHub OAuth apps | None | Email authentication is the first Auth flow |
+| Twilio | None | Phone authentication is not in the first release |
+| Apple/Google developer accounts | None | Mobile clients are deferred |
+| Stripe | None | Billing and subscriptions are not yet part of the product |
 
 The unused environment-variable placeholders remain available for future
 benchmark-driven provider changes, but they should stay blank.

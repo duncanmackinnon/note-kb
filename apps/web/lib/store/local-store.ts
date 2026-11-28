@@ -3,7 +3,9 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { DEFAULT_LOCAL_WORKSPACE_ID } from "../auth/server-session";
 import {
+  createEmptyWorkspaceData,
   createInitialSeedData,
   type StoredLectureRecord,
   type StoredSourceAsset,
@@ -32,35 +34,53 @@ export function getDataDir(): string {
   return path.join(findRepoRoot(), ".data");
 }
 
-function getDbFilePath(): string {
-  return path.join(getDataDir(), "workspace.json");
+function getDbFilePath(workspaceId = DEFAULT_LOCAL_WORKSPACE_ID): string {
+  if (workspaceId === DEFAULT_LOCAL_WORKSPACE_ID) {
+    return path.join(getDataDir(), "workspace.json");
+  }
+  const safeId = workspaceId.replace(/[^a-zA-Z0-9._-]+/g, "-");
+  return path.join(getDataDir(), "workspaces", `${safeId}.json`);
 }
 
 export function getLectureMediaDir(lectureId: string): string {
   return path.join(getDataDir(), "media", lectureId);
 }
 
-let writeChain: Promise<unknown> = Promise.resolve();
-let memoryFallbackStore: WorkspaceStoreData | null = null;
+const writeChains = new Map<string, Promise<unknown>>();
+const memoryFallbackStores = new Map<string, WorkspaceStoreData>();
 
-function serializeWrite<T>(task: () => Promise<T>): Promise<T> {
-  const next = writeChain.then(task, task);
-  writeChain = next.then(
-    () => undefined,
-    () => undefined,
+function serializeWrite<T>(workspaceId: string, task: () => Promise<T>): Promise<T> {
+  const prev = writeChains.get(workspaceId) ?? Promise.resolve();
+  const next = prev.then(task, task);
+  writeChains.set(
+    workspaceId,
+    next.then(
+      () => undefined,
+      () => undefined,
+    ),
   );
   return next;
 }
 
-export async function readStore(): Promise<WorkspaceStoreData> {
-  const dbPath = getDbFilePath();
+function buildInitialDataForWorkspace(workspaceId: string): WorkspaceStoreData {
+  if (workspaceId === DEFAULT_LOCAL_WORKSPACE_ID) {
+    return createInitialSeedData();
+  }
+  return createEmptyWorkspaceData(workspaceId);
+}
+
+export async function readStore(
+  workspaceId = DEFAULT_LOCAL_WORKSPACE_ID,
+): Promise<WorkspaceStoreData> {
+  const dbPath = getDbFilePath(workspaceId);
   if (!existsSync(dbPath)) {
-    const initial = memoryFallbackStore ?? createInitialSeedData();
+    const initial =
+      memoryFallbackStores.get(dbPath) ?? buildInitialDataForWorkspace(workspaceId);
     try {
       await mkdir(path.dirname(dbPath), { recursive: true });
       await writeStoreDirect(dbPath, initial);
     } catch {
-      memoryFallbackStore = initial;
+      memoryFallbackStores.set(dbPath, initial);
     }
     return initial;
   }
@@ -78,17 +98,50 @@ async function writeStoreDirect(dbPath: string, data: WorkspaceStoreData): Promi
 
 export async function mutateStore<T>(
   mutator: (draft: WorkspaceStoreData) => T | Promise<T>,
+  workspaceId = DEFAULT_LOCAL_WORKSPACE_ID,
 ): Promise<T> {
-  return serializeWrite(async () => {
-    const current = await readStore();
+  return serializeWrite(workspaceId, async () => {
+    const current = await readStore(workspaceId);
     const result = await mutator(current);
+    const dbPath = getDbFilePath(workspaceId);
     try {
-      await writeStoreDirect(getDbFilePath(), current);
+      await writeStoreDirect(dbPath, current);
     } catch {
-      memoryFallbackStore = current;
+      memoryFallbackStores.set(dbPath, current);
     }
     return result;
   });
+}
+
+export async function readLocalAuthUserStore(): Promise<{
+  users: Array<{
+    id: string;
+    email: string;
+    displayName: string;
+    passwordHash: string;
+    workspaceId: string;
+  }>;
+}> {
+  const authPath = path.join(getDataDir(), "local-auth-users.json");
+  if (!existsSync(authPath)) return { users: [] };
+  const raw = await readFile(authPath, "utf8");
+  return JSON.parse(raw);
+}
+
+export async function writeLocalAuthUserStore(data: {
+  users: Array<{
+    id: string;
+    email: string;
+    displayName: string;
+    passwordHash: string;
+    workspaceId: string;
+  }>;
+}): Promise<void> {
+  const authPath = path.join(getDataDir(), "local-auth-users.json");
+  await mkdir(path.dirname(authPath), { recursive: true });
+  const tempPath = `${authPath}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(tempPath, JSON.stringify(data, null, 2), "utf8");
+  await rename(tempPath, authPath);
 }
 
 export async function saveLocalMediaAsset(params: {
@@ -116,6 +169,9 @@ export async function saveLocalMediaAsset(params: {
           ? "transcript"
           : "document";
 
+  const textContent =
+    kind === "transcript" ? Buffer.from(params.bytes).toString("utf8") : null;
+
   const publicUrl =
     kind === "audio" || kind === "video"
       ? `/api/v1/lectures/${params.lectureId}/audio?assetId=${params.assetId}`
@@ -131,6 +187,7 @@ export async function saveLocalMediaAsset(params: {
     sha256: params.sha256,
     localFilePath: filePath,
     publicUrl,
+    ...(textContent !== null ? { textContent } : {}),
     createdAt: new Date().toISOString(),
   };
 }
