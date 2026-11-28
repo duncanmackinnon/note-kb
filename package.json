@@ -1,6 +1,7 @@
 {
   "name": "note-kb",
   "version": "0.1.0",
+  "license": "MIT",
   "private": true,
   "packageManager": "pnpm@10.34.4",
   "engines": {
@@ -24,7 +25,6 @@
     "db:push": "supabase db push",
     "supabase:setup": "powershell -ExecutionPolicy Bypass -File scripts/setup-supabase.ps1",
     "supabase:setup:apply": "powershell -ExecutionPolicy Bypass -File scripts/setup-supabase.ps1 -Apply",
-    "supabase:verify": "corepack pnpm --filter @note-kb/web supabase:verify",
     "temporal:local:start": "powershell -ExecutionPolicy Bypass -File scripts/start-temporal-local.ps1",
     "temporal:local:smoke": "powershell -ExecutionPolicy Bypass -File scripts/test-temporal-local.ps1",
     "temporal:local:stop": "powershell -ExecutionPolicy Bypass -File scripts/stop-temporal-local.ps1"

@@ -28,11 +28,18 @@ export async function POST(request: Request) {
     );
   }
   const body = parsed.data;
-  const record = await createLecture({
-    courseId: body.courseId,
-    title: body.title,
-    occurredAt: body.occurredAt,
-    rawTranscriptInput: body.rawTranscriptInput,
-  });
-  return NextResponse.json({ data: toLectureSummary(record), detail: record }, { status: 201 });
+  try {
+    const record = await createLecture({
+      courseId: body.courseId,
+      title: body.title,
+      occurredAt: body.occurredAt,
+      rawTranscriptInput: body.rawTranscriptInput,
+    });
+    return NextResponse.json({ data: toLectureSummary(record), detail: record }, { status: 201 });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Course not found" },
+      { status: 404 },
+    );
+  }
 }

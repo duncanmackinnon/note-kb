@@ -23,11 +23,18 @@ export async function POST(
       { status: 400 },
     );
   }
-  const card = await createCustomFlashcard({
-    courseId,
-    ...parsed.data,
-  });
-  return NextResponse.json({ data: card }, { status: 201 });
+  try {
+    const card = await createCustomFlashcard({
+      courseId,
+      ...parsed.data,
+    });
+    return NextResponse.json({ data: card }, { status: 201 });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Course not found" },
+      { status: 404 },
+    );
+  }
 }
 
 export async function DELETE(

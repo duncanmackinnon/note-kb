@@ -43,7 +43,13 @@ function getDbFilePath(workspaceId = DEFAULT_LOCAL_WORKSPACE_ID): string {
 }
 
 export function getLectureMediaDir(lectureId: string): string {
-  return path.join(getDataDir(), "media", lectureId);
+  const safeId = lectureId.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^\.+/, "lec-") || "lec";
+  const mediaRoot = path.resolve(getDataDir(), "media");
+  const target = path.resolve(mediaRoot, safeId);
+  if (!target.startsWith(`${mediaRoot}${path.sep}`)) {
+    throw new Error("Invalid lecture media path");
+  }
+  return target;
 }
 
 const writeChains = new Map<string, Promise<unknown>>();

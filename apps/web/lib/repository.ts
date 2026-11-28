@@ -30,6 +30,7 @@ import {
   DEFAULT_LOCAL_WORKSPACE_ID,
   resolveRequestSession,
 } from "./auth/server-session";
+import { isTrustedWorkspaceBlobUrl } from "./blob-url";
 import {
   cutAudioClipOpus,
   processLocalLecture,
@@ -162,8 +163,16 @@ function buildBundleFromStore(
           },
         ];
 
+  const sanitizedLecture: StoredLectureRecord = {
+    ...lecture,
+    sourceAssets: lecture.sourceAssets.map((asset) => ({
+      ...asset,
+      localFilePath: null,
+    })),
+  };
+
   return {
-    lecture,
+    lecture: sanitizedLecture,
     transcript: store.transcripts[lectureId] ?? [],
     notes: store.notes[lectureId] ?? null,
     clips: store.clips[lectureId] ?? [],
@@ -312,7 +321,7 @@ export async function deleteCourse(
       .filter((l) => l.courseId === courseId)
       .flatMap((l) => l.sourceAssets)
       .map((a) => a.publicUrl)
-      .filter((u): u is string => Boolean(u && u.includes(".blob.vercel-storage.com")));
+      .filter((u): u is string => isTrustedWorkspaceBlobUrl(u, workspaceId));
     const deleted = await pgDeleteCourse(workspaceId, courseId);
     if (deleted && isBlobStorageEnabled() && blobUrls.length > 0) {
       await del(blobUrls).catch(() => {});
@@ -438,6 +447,9 @@ export async function createLecture(
   }
 
   return mutateStore((draft) => {
+    if (!draft.courses.some((c) => c.id === input.courseId)) {
+      throw new Error("Course not found");
+    }
     draft.lectures.unshift(record);
     draft.inkPages[id] = initialPages;
     return record;
@@ -486,8 +498,11 @@ export async function deleteLecture(
 
   if (isPostgresCloudMode()) {
     const { deleted, deletedAssetUrls } = await pgDeleteLecture(workspaceId, lectureId);
-    if (deleted && isBlobStorageEnabled() && deletedAssetUrls.length > 0) {
-      await del(deletedAssetUrls).catch(() => {});
+    const trustedBlobUrls = deletedAssetUrls.filter((u) =>
+      isTrustedWorkspaceBlobUrl(u, workspaceId, lectureId),
+    );
+    if (deleted && isBlobStorageEnabled() && trustedBlobUrls.length > 0) {
+      await del(trustedBlobUrls).catch(() => {});
     }
     if (deleted) await removeLectureMediaDir(lectureId).catch(() => {});
     return deleted;
@@ -617,6 +632,9 @@ export async function registerRemoteBlobAssetForLecture(params: {
   workspaceId?: string | undefined;
 }): Promise<StoredSourceAsset> {
   const { workspaceId } = await getTargetWorkspace(params.workspaceId);
+  if (!isTrustedWorkspaceBlobUrl(params.url, workspaceId, params.lectureId)) {
+    throw new Error("Untrusted remote asset URL");
+  }
   const assetId = `asset-${crypto.randomUUID().slice(0, 8)}`;
   const lower = params.fileName.toLowerCase();
   const kind: StoredSourceAsset["kind"] =
@@ -630,7 +648,7 @@ export async function registerRemoteBlobAssetForLecture(params: {
           : "document";
 
   let textContent: string | null = null;
-  if (kind === "transcript" && params.url.startsWith("https://")) {
+  if (kind === "transcript") {
     try {
       const res = await fetch(params.url);
       if (res.ok) textContent = await res.text();
@@ -691,7 +709,8 @@ export async function removeSourceAssetFromLecture(params: {
     if (!removedAsset) return false;
     if (
       isBlobStorageEnabled() &&
-      removedAsset.publicUrl?.includes(".blob.vercel-storage.com")
+      removedAsset.publicUrl &&
+      isTrustedWorkspaceBlobUrl(removedAsset.publicUrl, workspaceId, params.lectureId)
     ) {
       await del(removedAsset.publicUrl).catch(() => {});
     }
@@ -705,7 +724,10 @@ export async function removeSourceAssetFromLecture(params: {
     const idx = lecture.sourceAssets.findIndex((a) => a.id === params.assetId);
     if (idx === -1) return false;
     const [asset] = lecture.sourceAssets.splice(idx, 1);
-    if (asset?.publicUrl?.includes(".blob.vercel-storage.com")) {
+    if (
+      asset?.publicUrl &&
+      isTrustedWorkspaceBlobUrl(asset.publicUrl, workspaceId, params.lectureId)
+    ) {
       blobUrlToDelete = asset.publicUrl;
     }
     const fallbackAudio = [...lecture.sourceAssets]
@@ -728,21 +750,28 @@ export async function resolveLectureAudioSource(params: {
   clipId?: string | null;
   workspaceId?: string | undefined;
 }): Promise<{ filePath: string; mimeType: string } | null> {
-  if (params.clipId) {
-    const clipPath = path.join(
-      getLectureMediaDir(params.lectureId),
-      "clips",
-      `${params.clipId}.opus`,
-    );
-    if (existsSync(clipPath)) {
-      return { filePath: clipPath, mimeType: "audio/ogg; codecs=opus" };
-    }
-  }
-
   const { workspaceId } = await getTargetWorkspace(params.workspaceId);
   const store = await loadWorkspaceStore(workspaceId);
   const lecture = store.lectures.find((l) => l.id === params.lectureId);
   if (!lecture) return null;
+
+  if (params.clipId) {
+    if (!/^[a-zA-Z0-9._-]+$/.test(params.clipId) || params.clipId.includes("..")) {
+      return null;
+    }
+    const clips = store.clips[lecture.id] ?? [];
+    if (!clips.some((clip) => clip.id === params.clipId)) {
+      return null;
+    }
+    const clipsDir = path.resolve(getLectureMediaDir(lecture.id), "clips");
+    const clipPath = path.resolve(clipsDir, `${params.clipId}.opus`);
+    if (!clipPath.startsWith(`${clipsDir}${path.sep}`)) {
+      return null;
+    }
+    if (existsSync(clipPath)) {
+      return { filePath: clipPath, mimeType: "audio/ogg; codecs=opus" };
+    }
+  }
 
   const asset = params.assetId
     ? lecture.sourceAssets.find((a) => a.id === params.assetId)
@@ -1086,10 +1115,15 @@ export async function saveInkPages(
 ): Promise<InkPage[]> {
   const { workspaceId } = await getTargetWorkspace(explicitWorkspaceId);
   if (isPostgresCloudMode()) {
-    return pgSaveInkPages(workspaceId, lectureId, pages);
+    const saved = await pgSaveInkPages(workspaceId, lectureId, pages);
+    if (!saved) throw new Error("Lecture not found");
+    return saved;
   }
 
   return mutateStore((draft) => {
+    if (!draft.lectures.some((l) => l.id === lectureId)) {
+      throw new Error("Lecture not found");
+    }
     const now = new Date().toISOString();
     const normalized = pages.map((page, index) => ({
       ...page,
@@ -1208,12 +1242,19 @@ export async function createCustomFlashcard(
 
   if (isPostgresCloudMode()) {
     const store = await pgReadWorkspaceStore(workspaceId);
+    if (!store.courses.some((c) => c.id === params.courseId)) {
+      throw new Error("Course not found");
+    }
     const existing = store.flashcards[params.courseId] ?? [];
-    await pgSaveCourseFlashcards(workspaceId, params.courseId, [card, ...existing]);
+    const ok = await pgSaveCourseFlashcards(workspaceId, params.courseId, [card, ...existing]);
+    if (!ok) throw new Error("Course not found");
     return card;
   }
 
   await mutateStore((draft) => {
+    if (!draft.courses.some((c) => c.id === params.courseId)) {
+      throw new Error("Course not found");
+    }
     const list = draft.flashcards[params.courseId] ?? [];
     list.unshift(card);
     draft.flashcards[params.courseId] = list;
@@ -1385,14 +1426,14 @@ export async function registerUserAccount(params: {
     if (existing) {
       throw new Error("An account with this email already exists.");
     }
-    await pgRegisterUserWithWorkspace({
+    const claimedWorkspaceId = await pgRegisterUserWithWorkspace({
       userId,
       email,
       displayName,
       passwordHash,
       workspaceId,
     });
-    return { userId, email, displayName, workspaceId };
+    return { userId, email, displayName, workspaceId: claimedWorkspaceId };
   }
 
   const authStore = await readLocalAuthUserStore();
@@ -1400,7 +1441,8 @@ export async function registerUserAccount(params: {
     throw new Error("An account with this email already exists.");
   }
   const effectiveWs =
-    workspaceId === DEFAULT_LOCAL_WORKSPACE_ID
+    workspaceId === DEFAULT_LOCAL_WORKSPACE_ID ||
+    authStore.users.some((u) => u.workspaceId === workspaceId)
       ? `ws-${crypto.randomUUID()}`
       : workspaceId;
   authStore.users.push({

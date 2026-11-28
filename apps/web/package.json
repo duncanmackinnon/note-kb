@@ -1,6 +1,7 @@
 {
   "name": "@note-kb/web",
   "version": "0.1.0",
+  "license": "MIT",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -8,16 +9,13 @@
     "build": "next build",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "supabase:verify": "node scripts/verify-supabase.mjs"
+    "test": "vitest run"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",
     "@note-kb/contracts": "workspace:*",
     "@note-kb/note-schema": "workspace:*",
     "@note-kb/workflow": "workspace:*",
-    "@supabase/ssr": "^0.12.0",
-    "@supabase/supabase-js": "^2.108.2",
     "@vercel/blob": "^2.9.0",
     "ai": "^7.0.183",
     "katex": "^0.17.0",

@@ -7,6 +7,8 @@ import {
   storeUploadedFileForLecture,
 } from "@/lib/repository";
 
+const MAX_DIRECT_UPLOAD_BYTES = 50 * 1024 * 1024;
+
 const remoteAssetSchema = z.object({
   fileName: z.string().min(1).max(260),
   mimeType: z.string().min(1).max(120),
@@ -36,6 +38,13 @@ export async function POST(
 
   if (!(file instanceof File)) {
     return NextResponse.json({ error: "Expected a file field" }, { status: 400 });
+  }
+
+  if (file.size > MAX_DIRECT_UPLOAD_BYTES) {
+    return NextResponse.json(
+      { error: "File exceeds the 50 MB direct upload limit." },
+      { status: 413 },
+    );
   }
 
   const arrayBuffer = await file.arrayBuffer();
@@ -86,10 +95,9 @@ export async function PATCH(
     });
     return NextResponse.json({ data: asset }, { status: 201 });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Could not attach asset" },
-      { status: 404 },
-    );
+    const message = err instanceof Error ? err.message : "Could not attach asset";
+    const status = message.includes("Untrusted") || message.includes("Invalid") ? 400 : 404;
+    return NextResponse.json({ error: message }, { status });
   }
 }
 

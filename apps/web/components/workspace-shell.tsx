@@ -689,7 +689,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
     setLoadingSample(true);
     setStatusNotice({
       tone: "info",
-      text: "Loading CS230 sample lecture into your private workspace...",
+      text: "Loading sample lecture into your private workspace...",
     });
     try {
       const res = await fetch("/api/v1/workspace/sample", { method: "POST" });
@@ -723,7 +723,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
       }
       setStatusNotice({
         tone: "success",
-        text: "Loaded CS230 sample lecture into your workspace.",
+        text: "Loaded sample lecture into your workspace.",
       });
     } catch {
       setStatusNotice({ tone: "error", text: "Network error loading sample lecture." });
@@ -1016,10 +1016,15 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
     const durationMs = await measureMediaDurationMs(file);
 
     if (initialData.blobEnabled && file.size > 3_500_000) {
-      const blob = await uploadToVercelBlob(`lectures/${lectureId}/${file.name}`, file, {
-        access: "public",
-        handleUploadUrl: `/api/v1/lectures/${lectureId}/uploads/blob`,
-      });
+      const targetWorkspaceId = bundle?.lecture.workspaceId ?? initialData.workspace.id;
+      const blob = await uploadToVercelBlob(
+        `workspaces/${targetWorkspaceId}/${lectureId}/${file.name}`,
+        file,
+        {
+          access: "public",
+          handleUploadUrl: `/api/v1/lectures/${lectureId}/uploads/blob`,
+        },
+      );
       const regRes = await fetch(`/api/v1/lectures/${lectureId}/uploads`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -2043,7 +2048,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
               onClick={() => void handleLoadSampleLecture()}
             >
               <BookOpen size={13} aria-hidden="true" />
-              <span>{loadingSample ? "Loading CS230 sample..." : "Load CS230 sample"}</span>
+              <span>{loadingSample ? "Loading sample lecture..." : "Load sample lecture"}</span>
             </button>
 
             <div className="sidebar-account-row">
@@ -2569,7 +2574,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                 </h2>
                 <p>
                   {courses.length === 0
-                    ? "Create a course to record live lectures, upload VTT/audio, draw timestamped ink, and generate flashcards, or load a full CS230 sample lecture."
+                    ? "Create a course to record live lectures, upload VTT/audio, draw timestamped ink, and generate flashcards, or load a full sample lecture."
                     : `Create a lecture inside ${activeCourse?.title ?? "your course"} to write stylus notes, record audio, and generate grounded study materials.`}
                 </p>
 
@@ -2659,7 +2664,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                   >
                     <BookOpen size={15} aria-hidden="true" />
                     <span>
-                      {loadingSample ? "Loading CS230 sample..." : "Load CS230 sample lecture"}
+                      {loadingSample ? "Loading sample lecture..." : "Load sample lecture"}
                     </span>
                   </button>
                 </div>

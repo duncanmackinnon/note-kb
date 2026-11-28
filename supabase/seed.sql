@@ -1,3 +1,3 @@
--- Application demo data is supplied by apps/web/lib/demo-data.ts so it is
--- available without creating a fake auth.users record. Add local authenticated
--- seed users through the Supabase dashboard or test helpers when exercising RLS.
+-- Sample lecture seed data is supplied by apps/web/lib/store/seed-data.ts so it
+-- works without creating a fake auth.users record. Add local authenticated
+-- seed users through Supabase Auth or test helpers when exercising RLS.

@@ -12,7 +12,7 @@ from note_kb_worker.pipeline import LectureJob, LecturePipeline
 from note_kb_worker.providers import build_registry
 from note_kb_worker.settings import get_settings
 
-app = typer.Typer(help="Lattice lecture processing worker.")
+app = typer.Typer(help="Note KB lecture processing worker.")
 
 
 @app.command()

@@ -28,6 +28,7 @@ import {
   synthesizeLectureWithAi,
   transcribeAudioAssetBytes,
 } from "./ai-pipeline";
+import { isTrustedWorkspaceBlobUrl } from "./blob-url";
 import { getLectureMediaDir, mutateStore, readStore } from "./store/local-store";
 import type {
   StoredLectureRecord,
@@ -776,11 +777,15 @@ function buildSynthesizedArtifacts(params: {
   return { notes, flashcards };
 }
 
-async function readAssetBytes(asset: StoredSourceAsset): Promise<Uint8Array | null> {
+async function readAssetBytes(
+  asset: StoredSourceAsset,
+  workspaceId: string,
+  lectureId: string,
+): Promise<Uint8Array | null> {
   if (asset.localFilePath && existsSync(asset.localFilePath)) {
     return await readFile(asset.localFilePath);
   }
-  if (asset.publicUrl && asset.publicUrl.startsWith("https://")) {
+  if (asset.publicUrl && isTrustedWorkspaceBlobUrl(asset.publicUrl, workspaceId, lectureId)) {
     try {
       const response = await fetch(asset.publicUrl);
       if (response.ok) {
@@ -837,7 +842,10 @@ export async function runLectureProcessingPipeline(params: {
       rawText = transcriptAsset.textContent.trim();
     } else if (transcriptAsset.localFilePath && existsSync(transcriptAsset.localFilePath)) {
       rawText = (await readFile(transcriptAsset.localFilePath, "utf8")).trim();
-    } else if (transcriptAsset.publicUrl?.startsWith("https://")) {
+    } else if (
+      transcriptAsset.publicUrl &&
+      isTrustedWorkspaceBlobUrl(transcriptAsset.publicUrl, storeSnapshot.workspace.id, lectureId)
+    ) {
       try {
         const res = await fetch(transcriptAsset.publicUrl);
         if (res.ok) rawText = (await res.text()).trim();
@@ -851,7 +859,7 @@ export async function runLectureProcessingPipeline(params: {
   if (rawText) {
     drafts = parseStructuredTranscriptText(rawText, probedDurationMs ?? lecture.durationMs);
   } else if (audioAsset) {
-    const audioBytes = await readAssetBytes(audioAsset);
+    const audioBytes = await readAssetBytes(audioAsset, storeSnapshot.workspace.id, lectureId);
     if (audioBytes && audioBytes.byteLength > 0) {
       const transcribed = await transcribeAudioAssetBytes({
         bytes: audioBytes,

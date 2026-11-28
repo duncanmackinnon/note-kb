@@ -2,15 +2,19 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { noteDocumentToHtml, noteDocumentToMarkdown } from "@note-kb/note-schema";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getSessionSecret, signSessionToken } from "./auth/session";
+import { isTrustedWorkspaceBlobUrl } from "./blob-url";
 import {
   answerQuery,
   createCourse,
+  createCustomClip,
   createCustomFlashcard,
   createLecture,
   deleteCourse,
   deleteCustomFlashcard,
+  getLectureDetailBundle,
   getNotes,
   getStudyQueue,
   getTranscript,
@@ -18,7 +22,10 @@ import {
   listLectures,
   loadSampleLectureIntoWorkspace,
   recordStudyReview,
+  registerRemoteBlobAssetForLecture,
+  resolveLectureAudioSource,
   saveInkPages,
+  storeUploadedFileForLecture,
   triggerLectureProcessing,
   updateCourse,
   updateTranscriptSegment,
@@ -37,6 +44,8 @@ describe("repository end-to-end persistence, isolation, search & mastery", () =>
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     delete process.env.NOTE_KB_DATA_DIR;
     if (prevDatabaseUrl !== undefined) {
       process.env.DATABASE_URL = prevDatabaseUrl;
@@ -48,7 +57,7 @@ describe("repository end-to-end persistence, isolation, search & mastery", () =>
     }
   });
 
-  it("initializes non-default workspaces empty and isolates CS230 sample loading per workspace", async () => {
+  it("initializes non-default workspaces empty and isolates sample lecture loading per workspace", async () => {
     const freshStore = await readStore("ws-test-isolated");
     expect(freshStore.courses).toHaveLength(0);
     expect(freshStore.lectures).toHaveLength(0);
@@ -200,22 +209,22 @@ describe("repository end-to-end persistence, isolation, search & mastery", () =>
 
   it("creates and deletes custom flashcards alongside spaced-repetition mastery updates", async () => {
     const customCard = await createCustomFlashcard({
-      courseId: "course-cs230",
-      lectureId: "lec-cs230-07",
-      conceptId: "concept-chaining",
+      courseId: "course-ml230",
+      lectureId: "lecture-ml230-prompt-systems",
+      conceptId: "c-ml230-chaining",
       kind: "atomic",
-      front: "When does gradient chaining preserve progress across non-convex landscapes?",
-      back: "When each transition stays within L-smooth bounds so quadratic surrogate steps overlap safely.",
+      front: "When does typed prompt chaining make multi-stage LLM pipelines easier to debug?",
+      back: "When each stage emits an inspectable intermediate contract so failures can be localized independently.",
     });
     expect(customCard.id).toContain("fc-user-");
 
-    const queueWithCustom = await getStudyQueue("course-cs230");
+    const queueWithCustom = await getStudyQueue("course-ml230");
     expect(queueWithCustom.flashcards.some((fc) => fc.id === customCard.id)).toBe(true);
 
-    const removed = await deleteCustomFlashcard("course-cs230", customCard.id);
+    const removed = await deleteCustomFlashcard("course-ml230", customCard.id);
     expect(removed).toBe(true);
 
-    const queueAfterDelete = await getStudyQueue("course-cs230");
+    const queueAfterDelete = await getStudyQueue("course-ml230");
     expect(queueAfterDelete.flashcards.some((fc) => fc.id === customCard.id)).toBe(false);
 
     const targetCard = queueAfterDelete.flashcards[0]!;
@@ -223,7 +232,7 @@ describe("repository end-to-end persistence, isolation, search & mastery", () =>
     const beforeState = queueAfterDelete.dueMastery.find((m) => m.conceptId === conceptId)!;
 
     const { updatedMastery, event } = await recordStudyReview({
-      courseId: "course-cs230",
+      courseId: "course-ml230",
       lectureId: targetCard.lectureId ?? undefined,
       itemType: "flashcard",
       itemId: targetCard.id,
@@ -251,5 +260,156 @@ describe("repository end-to-end persistence, isolation, search & mastery", () =>
       if (prevVercel !== undefined) process.env.VERCEL = prevVercel;
       else delete process.env.VERCEL;
     }
+  });
+
+  it("fails closed in production when NOTE_KB_SESSION_SECRET is missing and succeeds when configured", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("NOTE_KB_SESSION_SECRET", "");
+
+    expect(() => getSessionSecret()).toThrow("NOTE_KB_SESSION_SECRET must be configured in production.");
+    await expect(
+      signSessionToken({
+        workspaceId: "ws-prod-test",
+        userId: null,
+        email: null,
+        displayName: null,
+        issuedAt: Date.now(),
+      }),
+    ).rejects.toThrow("NOTE_KB_SESSION_SECRET must be configured in production.");
+
+    vi.stubEnv("NOTE_KB_SESSION_SECRET", "super-secret-production-signing-key");
+    expect(getSessionSecret()).toBe("super-secret-production-signing-key");
+    const token = await signSessionToken({
+      workspaceId: "ws-prod-test",
+      userId: null,
+      email: null,
+      displayName: null,
+      issuedAt: Date.now(),
+    });
+    expect(token).toContain(".");
+  });
+
+  it("validates workspace-scoped Vercel Blob URLs and blocks SSRF on remote asset registration", async () => {
+    vi.stubEnv("BLOB_READ_WRITE_TOKEN", "vercel_blob_rw_store123_secret");
+
+    expect(
+      isTrustedWorkspaceBlobUrl(
+        "https://store123.public.blob.vercel-storage.com/workspaces/ws-a/lec-1/audio.opus",
+        "ws-a",
+        "lec-1",
+      ),
+    ).toBe(true);
+
+    const rejectedUrls = [
+      "http://store123.public.blob.vercel-storage.com/workspaces/ws-a/lec-1/audio.opus",
+      "https://evil.com/workspaces/ws-a/lec-1/audio.opus",
+      "https://evil.com/.blob.vercel-storage.com/workspaces/ws-a/lec-1/audio.opus",
+      "https://otherstore.public.blob.vercel-storage.com/workspaces/ws-a/lec-1/audio.opus",
+      "https://store123.public.blob.vercel-storage.com/workspaces/ws-b/lec-1/audio.opus",
+      "https://store123.public.blob.vercel-storage.com/workspaces/ws-a/lec-2/audio.opus",
+      "https://store123.public.blob.vercel-storage.com/workspaces/ws-a/lec-1/../ws-b/secret.txt",
+      "https://user:pass@store123.public.blob.vercel-storage.com/workspaces/ws-a/lec-1/audio.opus",
+    ];
+    for (const badUrl of rejectedUrls) {
+      expect(isTrustedWorkspaceBlobUrl(badUrl, "ws-a", "lec-1")).toBe(false);
+    }
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const course = await createCourse({ title: "Security", code: "SEC 101" }, "ws-ssrf");
+    const lecture = await createLecture({ courseId: course.id, title: "Threat Modeling" }, "ws-ssrf");
+
+    await expect(
+      registerRemoteBlobAssetForLecture({
+        workspaceId: "ws-ssrf",
+        lectureId: lecture.id,
+        fileName: "transcript.vtt",
+        mimeType: "text/vtt",
+        byteSize: 128,
+        url: "https://169.254.169.254/latest/meta-data/",
+      }),
+    ).rejects.toThrow("Untrusted remote asset URL");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("blocks path traversal and cross-workspace audio clip access and strips localFilePath from bundles", async () => {
+    const courseA = await createCourse({ title: "Course A", code: "A 101" }, "ws-owner-a");
+    const lectureA = await createLecture({ courseId: courseA.id, title: "Lecture A" }, "ws-owner-a");
+    const uploaded = await storeUploadedFileForLecture({
+      workspaceId: "ws-owner-a",
+      lectureId: lectureA.id,
+      fileName: "recording.opus",
+      mimeType: "audio/ogg",
+      bytes: new Uint8Array([79, 103, 103, 83]),
+    });
+    expect(uploaded.audioUrl).toContain(lectureA.id);
+
+    const clip = await createCustomClip(
+      {
+        lectureId: lectureA.id,
+        title: "Moment 1",
+        startMs: 0,
+        endMs: 1000,
+        transcript: "Hello",
+      },
+      "ws-owner-a",
+    );
+
+    const traversal = await resolveLectureAudioSource({
+      workspaceId: "ws-owner-a",
+      lectureId: lectureA.id,
+      clipId: "../../etc/passwd",
+    });
+    expect(traversal).toBeNull();
+
+    const crossWorkspaceClip = await resolveLectureAudioSource({
+      workspaceId: "ws-owner-b",
+      lectureId: lectureA.id,
+      clipId: clip.id,
+    });
+    expect(crossWorkspaceClip).toBeNull();
+
+    const bundle = await getLectureDetailBundle(lectureA.id, "ws-owner-a");
+    expect(bundle).not.toBeNull();
+    expect(bundle!.lecture.sourceAssets).toHaveLength(1);
+    expect(bundle!.lecture.sourceAssets[0]!.localFilePath).toBeNull();
+  });
+
+  it("rejects cross-workspace mutations on lectures, ink pages, and flashcards", async () => {
+    const courseA = await createCourse({ title: "Course A", code: "A 101" }, "ws-iso-a");
+    const lectureA = await createLecture({ courseId: courseA.id, title: "Lecture A" }, "ws-iso-a");
+
+    await expect(
+      createLecture({ courseId: courseA.id, title: "Foreign Lecture" }, "ws-iso-b"),
+    ).rejects.toThrow("Course not found");
+
+    await expect(
+      saveInkPages(
+        lectureA.id,
+        [
+          {
+            id: "ink-1",
+            workspaceId: "ws-iso-b",
+            lectureId: lectureA.id,
+            pageNumber: 1,
+            paperTemplate: "ruled",
+            strokes: [],
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+        "ws-iso-b",
+      ),
+    ).rejects.toThrow("Lecture not found");
+
+    await expect(
+      createCustomFlashcard(
+        {
+          courseId: courseA.id,
+          kind: "atomic",
+          front: "Front",
+          back: "Back",
+        },
+        "ws-iso-b",
+      ),
+    ).rejects.toThrow("Course not found");
   });
 });

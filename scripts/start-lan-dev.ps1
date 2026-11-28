@@ -33,7 +33,7 @@ $workerStderr = Join-Path $runtimeDirectory "worker.stderr.log"
 
 Remove-Item -LiteralPath $workerStdout, $workerStderr -Force -ErrorAction SilentlyContinue
 
-Write-Host "Starting Note Tool queue worker..."
+Write-Host "Starting Note KB queue worker..."
 $workerJob = Start-Job `
   -Name "note-kb-lan-dev-worker" `
   -ScriptBlock {

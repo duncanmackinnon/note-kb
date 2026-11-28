@@ -21,10 +21,21 @@ export async function POST(
     const jsonResponse = await handleUpload({
       body,
       request,
-      onBeforeGenerateToken: async () => {
+      onBeforeGenerateToken: async (pathname) => {
         const lecture = await getLectureRecord(lectureId);
         if (!lecture) {
           throw new Error("Lecture not found in this workspace");
+        }
+        const expectedPrefix = `workspaces/${lecture.workspaceId}/${lectureId}/`;
+        if (
+          !pathname ||
+          pathname.startsWith("/") ||
+          pathname.includes("\\") ||
+          pathname.includes("\0") ||
+          pathname.split("/").some((segment) => segment === "..") ||
+          !pathname.startsWith(expectedPrefix)
+        ) {
+          throw new Error("Invalid upload pathname for workspace");
         }
         return {
           allowedContentTypes: [

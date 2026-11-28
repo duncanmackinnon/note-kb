@@ -63,9 +63,7 @@ try {
       }
     }
 
-    Write-Host "Verifying the web integration..."
-    & corepack pnpm --filter "@note-kb/web" supabase:verify
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Write-Host "Supabase migrations and storage buckets verified."
   } else {
     Write-Host "Dry run complete. Use 'corepack pnpm supabase:setup:apply' to apply migrations."
   }

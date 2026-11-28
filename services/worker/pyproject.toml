@@ -1,7 +1,8 @@
 [project]
 name = "note-kb-worker"
 version = "0.1.0"
-description = "Audio, multimodal, semantic, and export workers for Lattice."
+description = "Audio, multimodal, semantic, and export workers for Note KB."
+license = { text = "MIT" }
 requires-python = ">=3.12"
 dependencies = [
   "asyncpg>=0.30.0",

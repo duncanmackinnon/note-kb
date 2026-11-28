@@ -2,10 +2,9 @@ import { cookies, headers } from "next/headers";
 
 import {
   SESSION_COOKIE_NAME,
-  SESSION_USER_HEADER_NAME,
+  SESSION_TOKEN_HEADER_NAME,
   type SessionPayload,
   verifySessionToken,
-  WORKSPACE_HEADER_NAME,
 } from "./session";
 
 export type ResolvedWorkspaceSession = {
@@ -20,53 +19,34 @@ export type ResolvedWorkspaceSession = {
 
 export const DEFAULT_LOCAL_WORKSPACE_ID = "ws-local-notebook";
 
+function toResolvedSession(verified: SessionPayload): ResolvedWorkspaceSession {
+  return {
+    workspaceId: verified.workspaceId,
+    user: verified.userId
+      ? {
+          id: verified.userId,
+          email: verified.email,
+          displayName: verified.displayName,
+        }
+      : null,
+    fromRequest: true,
+  };
+}
+
 export async function resolveRequestSession(): Promise<ResolvedWorkspaceSession> {
   try {
-    const headerStore = await headers();
-    const headerWorkspaceId = headerStore.get(WORKSPACE_HEADER_NAME);
-    const headerUserRaw = headerStore.get(SESSION_USER_HEADER_NAME);
-    if (headerWorkspaceId) {
-      let user: ResolvedWorkspaceSession["user"] = null;
-      if (headerUserRaw) {
-        try {
-          const parsed = JSON.parse(headerUserRaw) as {
-            userId?: string;
-            email?: string | null;
-            displayName?: string | null;
-          };
-          if (parsed.userId) {
-            user = {
-              id: parsed.userId,
-              email: parsed.email ?? null,
-              displayName: parsed.displayName ?? null,
-            };
-          }
-        } catch {
-          user = null;
-        }
-      }
-      return {
-        workspaceId: headerWorkspaceId,
-        user,
-        fromRequest: true,
-      };
+    const cookieStore = await cookies();
+    const cookieToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const verifiedCookie = await verifySessionToken(cookieToken);
+    if (verifiedCookie) {
+      return toResolvedSession(verifiedCookie);
     }
 
-    const cookieStore = await cookies();
-    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-    const verified: SessionPayload | null = await verifySessionToken(token);
-    if (verified) {
-      return {
-        workspaceId: verified.workspaceId,
-        user: verified.userId
-          ? {
-              id: verified.userId,
-              email: verified.email,
-              displayName: verified.displayName,
-            }
-          : null,
-        fromRequest: true,
-      };
+    const headerStore = await headers();
+    const headerToken = headerStore.get(SESSION_TOKEN_HEADER_NAME);
+    const verifiedHeader = await verifySessionToken(headerToken);
+    if (verifiedHeader) {
+      return toResolvedSession(verifiedHeader);
     }
   } catch {
     // Outside a Next.js request lifecycle (e.g. Vitest unit tests)

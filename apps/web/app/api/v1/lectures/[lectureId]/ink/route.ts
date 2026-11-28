@@ -28,6 +28,13 @@ export async function PUT(
       { status: 400 },
     );
   }
-  const saved = await saveInkPages(lectureId, parsed.data.pages);
-  return NextResponse.json({ data: saved });
+  try {
+    const saved = await saveInkPages(lectureId, parsed.data.pages);
+    return NextResponse.json({ data: saved });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Lecture not found" },
+      { status: 404 },
+    );
+  }
 }

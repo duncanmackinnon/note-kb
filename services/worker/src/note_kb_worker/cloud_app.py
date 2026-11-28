@@ -6,7 +6,7 @@ from typing import Any
 
 import modal
 
-app = modal.App("lattice-media")
+app = modal.App("note-kb-media")
 
 media_image = (
     modal.Image.debian_slim(python_version="3.12")
@@ -30,7 +30,7 @@ def normalize_media_from_signed_urls(
 
     from note_kb_worker.media import inspect_media, normalize_audio
 
-    with tempfile.TemporaryDirectory(prefix="lattice-media-") as temporary_directory:
+    with tempfile.TemporaryDirectory(prefix="note-kb-media-") as temporary_directory:
         work_dir = Path(temporary_directory)
         source = work_dir / "source"
         destination = work_dir / "normalized.wav"

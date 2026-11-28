@@ -403,6 +403,12 @@ export async function pgCreateLecture(
 ): Promise<StoredLectureRecord> {
   await pgEnsureWorkspace(workspaceId);
   const sql = getSql();
+  const courseRows = await sql`
+    SELECT 1 FROM nkb_courses WHERE id = ${record.courseId} AND workspace_id = ${workspaceId} LIMIT 1
+  `;
+  if (courseRows.length === 0) {
+    throw new Error("Course not found");
+  }
   await sql`
     INSERT INTO nkb_lectures (
       id, workspace_id, course_id, title, occurred_at, duration_ms, status,
@@ -499,7 +505,7 @@ export async function pgDeleteLecture(
   const assets = asJsonArray<StoredSourceAsset>(row.source_assets);
   const urls = assets
     .map((a) => a.publicUrl)
-    .filter((u): u is string => Boolean(u && u.startsWith("https://")));
+    .filter((u): u is string => typeof u === "string" && u.length > 0);
 
   const courseId = String(row.course_id);
   await sql`
@@ -671,6 +677,7 @@ export async function pgSaveProcessingResult(params: {
       concept_edges = EXCLUDED.concept_edges,
       flashcards = EXCLUDED.flashcards,
       updated_at = NOW()
+    WHERE nkb_course_knowledge.workspace_id = ${params.workspaceId}
   `;
 
   for (const [conceptId, state] of Object.entries(params.newMastery)) {
@@ -686,9 +693,14 @@ export async function pgSaveInkPages(
   workspaceId: string,
   lectureId: string,
   pages: InkPage[],
-): Promise<InkPage[]> {
+): Promise<InkPage[] | null> {
   await ensurePostgresSchema();
   const sql = getSql();
+  const owned = await sql`
+    SELECT 1 FROM nkb_lectures WHERE id = ${lectureId} AND workspace_id = ${workspaceId} LIMIT 1
+  `;
+  if (owned.length === 0) return null;
+
   const now = new Date().toISOString();
   const normalized = pages.map((page, idx) => ({
     ...page,
@@ -703,6 +715,7 @@ export async function pgSaveInkPages(
     ON CONFLICT (lecture_id) DO UPDATE SET
       pages = EXCLUDED.pages,
       updated_at = EXCLUDED.updated_at
+    WHERE nkb_ink_pages.workspace_id = ${workspaceId}
   `;
   return normalized;
 }
@@ -767,16 +780,22 @@ export async function pgSaveCourseFlashcards(
   workspaceId: string,
   courseId: string,
   flashcards: Flashcard[],
-): Promise<void> {
+): Promise<boolean> {
   await ensurePostgresSchema();
   const sql = getSql();
+  const owned = await sql`
+    SELECT 1 FROM nkb_courses WHERE id = ${courseId} AND workspace_id = ${workspaceId} LIMIT 1
+  `;
+  if (owned.length === 0) return false;
   await sql`
     INSERT INTO nkb_course_knowledge (course_id, workspace_id, concepts, concept_edges, flashcards, updated_at)
     VALUES (${courseId}, ${workspaceId}, '[]'::jsonb, '[]'::jsonb, ${JSON.stringify(flashcards)}::jsonb, NOW())
     ON CONFLICT (course_id) DO UPDATE SET
       flashcards = EXCLUDED.flashcards,
       updated_at = NOW()
+    WHERE nkb_course_knowledge.workspace_id = ${workspaceId}
   `;
+  return true;
 }
 
 export async function pgApplyStudyReview(params: {
@@ -912,18 +931,37 @@ export async function pgRegisterUserWithWorkspace(params: {
   displayName: string;
   passwordHash: string;
   workspaceId: string;
-}): Promise<void> {
-  await pgEnsureWorkspace(params.workspaceId);
+}): Promise<string> {
+  await ensurePostgresSchema();
   const sql = getSql();
+  const existingWs = await sql`
+    SELECT owner_user_id FROM nkb_workspaces WHERE id = ${params.workspaceId} LIMIT 1
+  `;
+  let targetWorkspaceId = params.workspaceId;
+  if (existingWs[0]?.owner_user_id) {
+    targetWorkspaceId = `ws-${crypto.randomUUID()}`;
+  }
+
+  await pgEnsureWorkspace(targetWorkspaceId);
   await sql`
     INSERT INTO nkb_users (id, email, display_name, password_hash)
     VALUES (${params.userId}, ${params.email.trim().toLowerCase()}, ${params.displayName.trim()}, ${params.passwordHash})
   `;
-  await sql`
+  const claimed = await sql`
     UPDATE nkb_workspaces
     SET owner_user_id = ${params.userId}, updated_at = NOW()
-    WHERE id = ${params.workspaceId}
+    WHERE id = ${targetWorkspaceId} AND owner_user_id IS NULL
+    RETURNING id
   `;
+  if (claimed.length === 0) {
+    const freshId = `ws-${crypto.randomUUID()}`;
+    await sql`
+      INSERT INTO nkb_workspaces (id, owner_user_id, name)
+      VALUES (${freshId}, ${params.userId}, 'Personal Study Notebook')
+    `;
+    return freshId;
+  }
+  return targetWorkspaceId;
 }
 
 export async function pgClaimOrMergeWorkspace(params: {
@@ -934,24 +972,54 @@ export async function pgClaimOrMergeWorkspace(params: {
   await ensurePostgresSchema();
   const sql = getSql();
 
+  const guestRows = await sql`
+    SELECT owner_user_id FROM nkb_workspaces WHERE id = ${params.currentGuestWorkspaceId} LIMIT 1
+  `;
+  const guestOwner = guestRows[0]?.owner_user_id ? String(guestRows[0].owner_user_id) : null;
+
+  if (guestOwner && guestOwner !== params.userId) {
+    if (params.existingUserWorkspaceId) {
+      return params.existingUserWorkspaceId;
+    }
+    const freshId = `ws-${crypto.randomUUID()}`;
+    await sql`
+      INSERT INTO nkb_workspaces (id, owner_user_id, name)
+      VALUES (${freshId}, ${params.userId}, 'Personal Study Notebook')
+    `;
+    return freshId;
+  }
+
   if (!params.existingUserWorkspaceId) {
     await pgEnsureWorkspace(params.currentGuestWorkspaceId);
-    await sql`
+    const claimed = await sql`
       UPDATE nkb_workspaces
       SET owner_user_id = ${params.userId}, updated_at = NOW()
-      WHERE id = ${params.currentGuestWorkspaceId}
+      WHERE id = ${params.currentGuestWorkspaceId} AND (owner_user_id IS NULL OR owner_user_id = ${params.userId})
+      RETURNING id
     `;
-    return params.currentGuestWorkspaceId;
+    if (claimed.length > 0) {
+      return params.currentGuestWorkspaceId;
+    }
+    const freshId = `ws-${crypto.randomUUID()}`;
+    await sql`
+      INSERT INTO nkb_workspaces (id, owner_user_id, name)
+      VALUES (${freshId}, ${params.userId}, 'Personal Study Notebook')
+    `;
+    return freshId;
   }
 
   if (params.existingUserWorkspaceId === params.currentGuestWorkspaceId) {
     return params.existingUserWorkspaceId;
   }
 
+  if (guestRows.length === 0) {
+    return params.existingUserWorkspaceId;
+  }
+
   const targetId = params.existingUserWorkspaceId;
   const guestId = params.currentGuestWorkspaceId;
 
-  // Merge any work created as a guest before signing in so zero user data is lost
+  // Merge any unowned guest work created before signing in so zero user data is lost
   await sql`UPDATE nkb_courses SET workspace_id = ${targetId} WHERE workspace_id = ${guestId}`;
   await sql`UPDATE nkb_lectures SET workspace_id = ${targetId} WHERE workspace_id = ${guestId}`;
   await sql`UPDATE nkb_ink_pages SET workspace_id = ${targetId} WHERE workspace_id = ${guestId}`;

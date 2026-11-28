@@ -114,6 +114,8 @@ export function StudyPanel({
           rating,
           usedHint: false,
         });
+      } else {
+        setReviewCount((c) => c + 1);
       }
       setRevealedCard(false);
       setCardIndex((idx) => (flashcards.length > 0 ? (idx + 1) % flashcards.length : 0));
@@ -267,7 +269,13 @@ export function StudyPanel({
                 type="button"
                 className="btn-secondary btn-xs"
                 onClick={() => {
-                  setShowAddCard((prev) => !prev);
+                  setShowAddCard((prev) => {
+                    const nextOpen = !prev;
+                    if (nextOpen && !newConceptId && mastery[0]?.conceptId) {
+                      setNewConceptId(mastery[0].conceptId);
+                    }
+                    return nextOpen;
+                  });
                   setCardError(null);
                 }}
               >
