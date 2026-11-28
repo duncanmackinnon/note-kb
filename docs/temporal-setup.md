@@ -362,7 +362,7 @@ Or use the Namespace's **Workflows** page in Temporal Cloud.
 Because `DEMO_MODE=true`, missing local media tools may produce a controlled
 demo result rather than a production failure. This smoke test validates
 connectivity, registration, Task Queue routing, payload conversion, retries,
-and Workflow history—not production media quality.
+and Workflow history, not production media quality.
 
 ## 10. Python starter example
 

@@ -1,36 +1,103 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { noteDocumentToHtml, noteDocumentToMarkdown } from "@note-kb/note-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   answerQuery,
   createCourse,
+  createCustomFlashcard,
   createLecture,
+  deleteCourse,
+  deleteCustomFlashcard,
   getNotes,
   getStudyQueue,
   getTranscript,
+  listCourses,
+  listLectures,
+  loadSampleLectureIntoWorkspace,
   recordStudyReview,
   saveInkPages,
   triggerLectureProcessing,
+  updateCourse,
+  updateTranscriptSegment,
 } from "./repository";
+import { readStore } from "./store/local-store";
 
-describe("repository end-to-end persistence, ingestion, search & mastery", () => {
+describe("repository end-to-end persistence, isolation, search & mastery", () => {
   let tempDir = "";
+  let prevDatabaseUrl: string | undefined;
 
   beforeEach(() => {
+    prevDatabaseUrl = process.env.DATABASE_URL;
+    delete process.env.DATABASE_URL;
     tempDir = mkdtempSync(path.join(tmpdir(), "note-kb-repo-test-"));
     process.env.NOTE_KB_DATA_DIR = tempDir;
   });
 
   afterEach(() => {
     delete process.env.NOTE_KB_DATA_DIR;
+    if (prevDatabaseUrl !== undefined) {
+      process.env.DATABASE_URL = prevDatabaseUrl;
+    } else {
+      delete process.env.DATABASE_URL;
+    }
     if (tempDir) {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
 
-  it("creates a course and lecture, ingests timestamped transcript with obscured interval, and answers grounded queries", async () => {
+  it("initializes non-default workspaces empty and isolates CS230 sample loading per workspace", async () => {
+    const freshStore = await readStore("ws-test-isolated");
+    expect(freshStore.courses).toHaveLength(0);
+    expect(freshStore.lectures).toHaveLength(0);
+
+    const sampleA = await loadSampleLectureIntoWorkspace("ws-alpha");
+    const sampleB = await loadSampleLectureIntoWorkspace("ws-beta");
+    expect(sampleA.courseId).not.toBe(sampleB.courseId);
+    expect(sampleA.lectureId).not.toBe(sampleB.lectureId);
+
+    const coursesA = await listCourses("ws-alpha");
+    const coursesB = await listCourses("ws-beta");
+    expect(coursesA).toHaveLength(1);
+    expect(coursesB).toHaveLength(1);
+    expect(await listCourses("ws-test-isolated")).toHaveLength(0);
+  });
+
+  it("supports updating and deleting courses with cascading lecture cleanup", async () => {
+    const course = await createCourse(
+      {
+        title: "Linear Optimization",
+        code: "MATH 301",
+        term: "Spring 2027",
+      },
+      "ws-course-crud",
+    );
+    const lecture = await createLecture(
+      {
+        courseId: course.id,
+        title: "Simplex Tableaus",
+      },
+      "ws-course-crud",
+    );
+
+    const updated = await updateCourse(
+      course.id,
+      { title: "Convex & Linear Optimization", code: "MATH 302" },
+      "ws-course-crud",
+    );
+    expect(updated?.title).toBe("Convex & Linear Optimization");
+    expect(updated?.code).toBe("MATH 302");
+
+    const deleted = await deleteCourse(course.id, "ws-course-crud");
+    expect(deleted).toBe(true);
+    expect(await listCourses("ws-course-crud")).toHaveLength(0);
+    expect(await listLectures(undefined, "ws-course-crud")).toHaveLength(0);
+    expect(await getNotes(lecture.id, "ws-course-crud")).toBeNull();
+  });
+
+  it("creates a lecture, ingests timestamped transcript, ledgers user transcript edits, and exports without em dashes", async () => {
     const course = await createCourse({
       title: "Distributed Systems",
       code: "CS 244B",
@@ -44,7 +111,7 @@ describe("repository end-to-end persistence, ingestion, search & mastery", () =>
         "[00:10] Professor: Raft Consensus is defined as a replicated state machine protocol separating leader election from log replication.",
         "[00:32] Student: Hey, can I borrow a charger before lunch?",
         "[00:48] Professor: Randomized election timeouts prevent perpetual split votes when two followers become candidates simultaneously.",
-        "[01:15] Professor: Remember for the midterm: a leader never overwrites [inaudible] entries in its own log—this is the Leader Append-Only property.",
+        "[01:15] Professor: Remember for the midterm: a leader never overwrites [inaudible] entries in its own log, preserving Leader Append-Only.",
       ].join("\n"),
     });
 
@@ -84,12 +151,31 @@ describe("repository end-to-end persistence, ingestion, search & mastery", () =>
     expect(evidenceView).toHaveLength(4);
     expect(focusedView).toHaveLength(3);
 
+    // Inline user transcript correction preserves immutable raw evidenceText
+    const targetSeg = evidenceView![2]!;
+    const revised = await updateTranscriptSegment({
+      lectureId: lecture.id,
+      segmentId: targetSeg.id,
+      speakerLabel: "Dr. Ongaro",
+      correctedText:
+        "Randomized election timeouts prevent perpetual split votes across follower candidates.",
+    });
+    expect(revised?.evidenceText).toBe(targetSeg.evidenceText);
+    expect(revised?.correctedText).toContain("follower candidates");
+    expect(revised?.speakerLabel).toBe("Dr. Ongaro");
+    expect(revised?.revisions.length).toBeGreaterThanOrEqual(2);
+
     const notes = await getNotes(lecture.id);
     expect(notes).not.toBeNull();
     expect(notes!.blocks.some((b) => b.type === "reconstruction")).toBe(true);
     expect(notes!.blocks.some((b) => b.type === "examCue")).toBe(true);
 
-    // Grounded query answers from the newly ingested Raft lecture, NOT canned gradient descent!
+    const exportedMd = noteDocumentToMarkdown(notes!);
+    const exportedHtml = noteDocumentToHtml(notes!);
+    expect(exportedMd).not.toContain("\u2014");
+    expect(exportedHtml).not.toContain("\u2014");
+
+    // Grounded query answers from the newly ingested Raft lecture
     const explanation = await answerQuery({
       workspaceId: "ws-local-notebook",
       courseId: course.id,
@@ -112,12 +198,29 @@ describe("repository end-to-end persistence, ingestion, search & mastery", () =>
     expect(reconAnswer.limitations.length).toBeGreaterThan(0);
   });
 
-  it("updates spaced-repetition mastery and study events when reviewing flashcards", async () => {
-    const queueBefore = await getStudyQueue("course-cs230");
-    expect(queueBefore.flashcards.length).toBeGreaterThan(0);
-    const targetCard = queueBefore.flashcards[0]!;
+  it("creates and deletes custom flashcards alongside spaced-repetition mastery updates", async () => {
+    const customCard = await createCustomFlashcard({
+      courseId: "course-cs230",
+      lectureId: "lec-cs230-07",
+      conceptId: "concept-chaining",
+      kind: "atomic",
+      front: "When does gradient chaining preserve progress across non-convex landscapes?",
+      back: "When each transition stays within L-smooth bounds so quadratic surrogate steps overlap safely.",
+    });
+    expect(customCard.id).toContain("fc-user-");
+
+    const queueWithCustom = await getStudyQueue("course-cs230");
+    expect(queueWithCustom.flashcards.some((fc) => fc.id === customCard.id)).toBe(true);
+
+    const removed = await deleteCustomFlashcard("course-cs230", customCard.id);
+    expect(removed).toBe(true);
+
+    const queueAfterDelete = await getStudyQueue("course-cs230");
+    expect(queueAfterDelete.flashcards.some((fc) => fc.id === customCard.id)).toBe(false);
+
+    const targetCard = queueAfterDelete.flashcards[0]!;
     const conceptId = targetCard.conceptId!;
-    const beforeState = queueBefore.dueMastery.find((m) => m.conceptId === conceptId)!;
+    const beforeState = queueAfterDelete.dueMastery.find((m) => m.conceptId === conceptId)!;
 
     const { updatedMastery, event } = await recordStudyReview({
       courseId: "course-cs230",

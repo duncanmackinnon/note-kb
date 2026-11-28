@@ -63,7 +63,7 @@ export function noteBlockToMarkdown(block: NoteBlock): string {
     case "audioClip":
       return `Audio clip: **${block.caption}** (\`${block.clipId}\`)`;
     case "reconstruction":
-      return `> ⚠️ **Contextual reconstruction (${Math.round(block.confidence * 100)}% confidence — inferred meaning, not verbatim speech):** ${block.body}`;
+      return `> **Contextual reconstruction (${Math.round(block.confidence * 100)}% confidence, inferred meaning, not verbatim speech):** ${block.body}`;
   }
 }
 

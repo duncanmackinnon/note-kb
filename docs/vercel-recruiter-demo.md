@@ -110,7 +110,7 @@ Open the production URL in a clean browser profile or incognito window.
 
 Verify:
 
-- The tab title says `Note Tool — Lecture Notes`.
+- The tab title says `Note KB: Lecture Notebook & Grounded Study Workspace`.
 - The page does not show old prototype names, raw local test titles, local file
   names, or local workspace seed data.
 - The hero loads without requiring login.

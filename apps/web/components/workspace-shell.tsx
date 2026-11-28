@@ -4,13 +4,16 @@ import type {
   AudioClipManifest,
   Course,
   EvidenceReference,
+  Flashcard,
   InkPage,
   LectureSummary,
   MasteryState,
   NoteDocument,
   SemanticZoomLevel,
+  TranscriptSegment,
 } from "@note-kb/contracts";
 import { formatTimestamp } from "@note-kb/note-schema";
+import { upload as uploadToVercelBlob } from "@vercel/blob/client";
 import {
   AudioLines,
   BookOpen,
@@ -23,6 +26,7 @@ import {
   GraduationCap,
   Loader2,
   Mic,
+  Moon,
   Network,
   PanelLeftClose,
   PanelLeftOpen,
@@ -33,9 +37,11 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Sparkles,
   Square,
+  Sun,
   Trash2,
+  UserCheck,
+  UserCircle2,
   Volume2,
   X,
 } from "lucide-react";
@@ -44,6 +50,7 @@ import {
   type FormEvent,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -71,6 +78,37 @@ type WorkspaceShellProps = {
   initialData: WorkspaceBootstrapData;
 };
 
+type SpeechRecognitionAlternativeLike = {
+  transcript: string;
+};
+
+type SpeechRecognitionResultLike = {
+  isFinal: boolean;
+  length: number;
+  [index: number]: SpeechRecognitionAlternativeLike | undefined;
+};
+
+type SpeechRecognitionEventLike = {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: SpeechRecognitionResultLike | undefined;
+  };
+};
+
+type SpeechRecognitionLike = {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+
 const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2] as const;
 
 const ZOOM_OPTIONS: Array<{ value: SemanticZoomLevel; label: string }> = [
@@ -78,6 +116,61 @@ const ZOOM_OPTIONS: Array<{ value: SemanticZoomLevel; label: string }> = [
   { value: "standard", label: "Standard" },
   { value: "deep", label: "Deep Evidence" },
 ];
+
+function isPreSlicedClipUrl(url: string): boolean {
+  return url.includes("/demo/") || url.includes("clipId=");
+}
+
+function measureMediaDurationMs(file: File): Promise<number | undefined> {
+  if (!file.type.startsWith("audio/") && !file.type.startsWith("video/")) {
+    return Promise.resolve(undefined);
+  }
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const probe = new Audio();
+    let settled = false;
+
+    const finish = (value?: number) => {
+      if (settled) return;
+      settled = true;
+      probe.removeAttribute("src");
+      URL.revokeObjectURL(objectUrl);
+      resolve(value);
+    };
+
+    const timer = window.setTimeout(() => finish(undefined), 3000);
+    probe.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      const dur = probe.duration;
+      finish(Number.isFinite(dur) && dur > 0 ? Math.round(dur * 1000) : undefined);
+    };
+    probe.onerror = () => {
+      window.clearTimeout(timer);
+      finish(undefined);
+    };
+    probe.preload = "metadata";
+    probe.src = objectUrl;
+  });
+}
+
+const THEME_CHANGE_EVENT = "nkb-theme-change";
+
+function subscribeTheme(onStoreChange: () => void) {
+  window.addEventListener(THEME_CHANGE_EVENT, onStoreChange);
+  window.addEventListener("storage", onStoreChange);
+  return () => {
+    window.removeEventListener(THEME_CHANGE_EVENT, onStoreChange);
+    window.removeEventListener("storage", onStoreChange);
+  };
+}
+
+function getThemeSnapshot(): "light" | "dark" {
+  return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+}
+
+function getServerThemeSnapshot(): "light" | "dark" {
+  return "light";
+}
 
 function subscribeMobileViewport(onStoreChange: () => void) {
   const mql = window.matchMedia("(max-width: 900px)");
@@ -94,6 +187,10 @@ function getServerMobileViewportSnapshot() {
 }
 
 export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
+  const shellId = useId();
+  const sidebarNavId = `${shellId}-sidebar`;
+  const accountDialogTitleId = `${shellId}-account-title`;
+
   const [courses, setCourses] = useState<Course[]>(initialData.courses);
   const [lectures, setLectures] = useState<LectureSummary[]>(initialData.lectures);
   const [activeCourseId, setActiveCourseId] = useState<string>(initialData.activeCourseId);
@@ -102,6 +199,13 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
   );
   const [bundle, setBundle] = useState<LectureDetailBundle | null>(
     initialData.activeLectureDetail,
+  );
+  const [currentUser, setCurrentUser] = useState(initialData.user);
+
+  const theme = useSyncExternalStore(
+    subscribeTheme,
+    getThemeSnapshot,
+    getServerThemeSnapshot,
   );
 
   const isMobileViewport = useSyncExternalStore(
@@ -119,11 +223,13 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
     },
     [isMobileViewport],
   );
+
   const [viewMode, setViewMode] = useState<WorkspaceViewMode>("split_notes");
   const [zoomLevel, setZoomLevel] = useState<SemanticZoomLevel>("standard");
   const [queryOpen, setQueryOpen] = useState(false);
 
   const [loadingLecture, setLoadingLecture] = useState(false);
+  const [loadingSample, setLoadingSample] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [statusNotice, setStatusNotice] = useState<{
@@ -131,11 +237,18 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
     text: string;
   } | null>(null);
 
-  // Course & lecture creation UI state
+  // Course & lecture creation/edit state
   const [showNewCourse, setShowNewCourse] = useState(false);
+  const [showEmptyCourseForm, setShowEmptyCourseForm] = useState(false);
   const [newCourseCode, setNewCourseCode] = useState("");
   const [newCourseTitle, setNewCourseTitle] = useState("");
   const [newCourseTerm, setNewCourseTerm] = useState("Fall 2026");
+
+  const [editingCourseId, setEditingCourseId] = useState<string | null>(null);
+  const [editCourseCode, setEditCourseCode] = useState("");
+  const [editCourseTitle, setEditCourseTitle] = useState("");
+  const [editCourseTerm, setEditCourseTerm] = useState("");
+  const [confirmDeleteCourseId, setConfirmDeleteCourseId] = useState<string | null>(null);
 
   const [showNewLecture, setShowNewLecture] = useState(false);
   const [newLectureTitle, setNewLectureTitle] = useState("");
@@ -149,12 +262,22 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
     bundle?.lecture.rawTranscriptInput ?? "",
   );
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [removingAssetId, setRemovingAssetId] = useState<string | null>(null);
+
+  // Account modal state
+  const accountDialogRef = useRef<HTMLDialogElement | null>(null);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authName, setAuthName] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
 
   // Cross-panel focus highlights
   const [highlightedBlockId, setHighlightedBlockId] = useState<string | null>(null);
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
 
-  // Audio playback & live microphone recording state
+  // Audio playback & live microphone + dictation recording state
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const clipAudioRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -170,8 +293,42 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
   const recordedChunksRef = useRef<Blob[]>([]);
   const recordStartPerfRef = useRef<number>(0);
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const speechRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const isRecordingRef = useRef(false);
+  const dictatedLinesRef = useRef<string[]>([]);
+  const transcriptDraftRef = useRef(transcriptDraft);
+
   const [isRecording, setIsRecording] = useState(false);
   const [recordingMs, setRecordingMs] = useState(0);
+  const [liveDictationInterim, setLiveDictationInterim] = useState("");
+  const [dictationActive, setDictationActive] = useState(false);
+
+  useEffect(() => {
+    transcriptDraftRef.current = transcriptDraft;
+  }, [transcriptDraft]);
+
+  function toggleTheme() {
+    const next = theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    document.documentElement.style.colorScheme = next;
+    try {
+      localStorage.setItem("nkb-theme", next);
+    } catch {
+      // Ignore storage quota errors in restricted contexts
+    }
+    window.dispatchEvent(new Event(THEME_CHANGE_EVENT));
+  }
+
+  // Escape closes mobile drawer
+  useEffect(() => {
+    function handleEscape(e: KeyboardEvent) {
+      if (e.key === "Escape" && isMobileViewport && sidebarOpen) {
+        setSidebarOpen(false);
+      }
+    }
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, [isMobileViewport, setSidebarOpen, sidebarOpen]);
 
   const courseLectures = useMemo(
     () => lectures.filter((l) => l.courseId === activeCourseId),
@@ -186,7 +343,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
   const [nowMs, setNowMs] = useState<number | null>(null);
 
   const dueCount = useMemo(() => {
-    if (!bundle) return initialData.dueStudyCount;
+    if (!bundle) return courses.length > 0 ? initialData.dueStudyCount : 0;
     if (nowMs === null) {
       return (
         bundle.mastery.filter((m) => m.mastery < 0.7 || !m.lastReviewedAt).length ||
@@ -197,7 +354,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
       if (m.mastery < 0.7) return true;
       return m.dueAt ? Date.parse(m.dueAt) <= nowMs : false;
     }).length;
-  }, [bundle, initialData.dueStudyCount, nowMs]);
+  }, [bundle, courses.length, initialData.dueStudyCount, nowMs]);
 
   const effectiveDurationMs = useMemo(() => {
     if (audioDurationMs > 0) return audioDurationMs;
@@ -237,7 +394,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
         kind: "clip",
         positionPct: Math.min(99.5, Math.max(0.5, (clip.startMs / effectiveDurationMs) * 100)),
         timeMs: clip.startMs,
-        label: `Audio clip (${formatTimestamp(clip.startMs)}–${formatTimestamp(clip.endMs)})`,
+        label: `Audio clip (${formatTimestamp(clip.startMs)} to ${formatTimestamp(clip.endMs)})`,
       });
     }
 
@@ -342,7 +499,13 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
   // Clean up recording streams on unmount
   useEffect(() => {
     return () => {
+      isRecordingRef.current = false;
       if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+      try {
+        speechRecognitionRef.current?.stop();
+      } catch {
+        // Ignore recognizer teardown errors
+      }
       mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
     };
   }, []);
@@ -357,43 +520,70 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
       if (audioEl && bundle?.lecture.audioUrl) {
         audioEl.currentTime = clamped / 1000;
         if (autoPlay) {
-          void audioEl.play().catch(() => {
-            // Autoplay blocked or unsupported format in headless env
-          });
+          void audioEl.play().catch(() => {});
         }
         return;
       }
 
-      // Fallback if lecture only has sliced clips and no full audio file
       const matchingClip = bundle?.clips.find(
         (c) => clamped >= c.startMs && clamped <= c.endMs && Boolean(c.cloudUrl),
       );
       if (matchingClip?.cloudUrl && clipAudioRef.current && autoPlay) {
+        const clipEl = clipAudioRef.current;
+        const preSliced = isPreSlicedClipUrl(matchingClip.cloudUrl);
+        const targetSec = preSliced
+          ? Math.max(0, (clamped - matchingClip.startMs) / 1000)
+          : Math.max(0, clamped / 1000);
         setActiveClip(matchingClip);
-        clipAudioRef.current.src = matchingClip.cloudUrl;
-        clipAudioRef.current.currentTime = Math.max(0, (clamped - matchingClip.startMs) / 1000);
-        void clipAudioRef.current.play().catch(() => {});
+        clipEl.src = matchingClip.cloudUrl;
+        clipEl.onloadedmetadata = () => {
+          clipEl.currentTime = targetSec;
+          clipEl.playbackRate = playbackRate;
+          void clipEl.play().catch(() => {});
+        };
       }
     },
-    [bundle, stopClipPlayback],
+    [bundle, playbackRate, stopClipPlayback],
   );
 
-  const handlePlayClip = useCallback((clip: AudioClipManifest) => {
-    if (!clip.cloudUrl) return;
-    if (audioRef.current) {
-      audioRef.current.pause();
-    }
-    setIsPlaying(false);
-    setActiveClip(clip);
-    setCurrentTimeMs(clip.startMs);
+  const handlePlayClip = useCallback(
+    (clip: AudioClipManifest) => {
+      if (!clip.cloudUrl) return;
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+      setIsPlaying(false);
+      setActiveClip(clip);
+      setCurrentTimeMs(clip.startMs);
 
-    if (clipAudioRef.current) {
-      clipAudioRef.current.src = clip.cloudUrl;
-      clipAudioRef.current.playbackRate = playbackRate;
-      clipAudioRef.current.currentTime = 0;
-      void clipAudioRef.current.play().catch(() => {});
-    }
-  }, [playbackRate]);
+      const clipEl = clipAudioRef.current;
+      if (!clipEl) return;
+
+      const preSliced = isPreSlicedClipUrl(clip.cloudUrl);
+      const targetStartSec = preSliced ? 0 : Math.max(0, clip.startMs / 1000);
+
+      const startPlayback = () => {
+        try {
+          clipEl.currentTime = targetStartSec;
+        } catch {
+          // Ignore range seek errors before metadata is ready
+        }
+        clipEl.playbackRate = playbackRate;
+        void clipEl.play().catch(() => {});
+      };
+
+      if (clipEl.src === clip.cloudUrl && clipEl.readyState >= 1) {
+        startPlayback();
+      } else {
+        clipEl.onloadedmetadata = () => {
+          clipEl.onloadedmetadata = null;
+          startPlayback();
+        };
+        clipEl.src = clip.cloudUrl;
+      }
+    },
+    [playbackRate],
+  );
 
   const handleCitationClick = useCallback(
     (citation: EvidenceReference) => {
@@ -428,6 +618,120 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
     if (clipAudioRef.current) clipAudioRef.current.playbackRate = nextRate;
   };
 
+  function openAccountDialog(defaultTab: "login" | "register" = "login") {
+    setAuthMode(defaultTab);
+    setAuthError(null);
+    accountDialogRef.current?.showModal();
+  }
+
+  function closeAccountDialog() {
+    accountDialogRef.current?.close();
+  }
+
+  async function handleAuthSubmit(e: FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthSubmitting(true);
+    try {
+      const endpoint =
+        authMode === "register" ? "/api/v1/auth/register" : "/api/v1/auth/login";
+      const payload =
+        authMode === "register"
+          ? {
+              email: authEmail.trim(),
+              password: authPassword,
+              displayName: authName.trim(),
+            }
+          : {
+              email: authEmail.trim(),
+              password: authPassword,
+            };
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = (await res.json()) as {
+        data?: { user: WorkspaceBootstrapData["user"]; workspaceId: string };
+        error?: string;
+      };
+      if (!res.ok || !json.data) {
+        setAuthError(json.error ?? "Authentication failed.");
+        return;
+      }
+      setCurrentUser(json.data.user);
+      closeAccountDialog();
+      window.location.assign("/");
+    } catch {
+      setAuthError("Network error while contacting the account service.");
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }
+
+  async function handleSignOut() {
+    setAuthSubmitting(true);
+    setAuthError(null);
+    try {
+      await fetch("/api/v1/auth/logout", { method: "POST" });
+      setCurrentUser(null);
+      closeAccountDialog();
+      window.location.assign("/");
+    } catch {
+      setAuthError("Unable to sign out right now.");
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }
+
+  async function handleLoadSampleLecture() {
+    setLoadingSample(true);
+    setStatusNotice({
+      tone: "info",
+      text: "Loading CS230 sample lecture into your private workspace...",
+    });
+    try {
+      const res = await fetch("/api/v1/workspace/sample", { method: "POST" });
+      const json = (await res.json()) as {
+        data?: {
+          loaded: { courseId: string; lectureId: string };
+          bootstrap: WorkspaceBootstrapData;
+        };
+        error?: string;
+      };
+      if (!res.ok || !json.data?.bootstrap) {
+        setStatusNotice({
+          tone: "error",
+          text: json.error ?? "Unable to load sample lecture.",
+        });
+        return;
+      }
+
+      const nextBoot = json.data.bootstrap;
+      setCourses(nextBoot.courses);
+      setLectures(nextBoot.lectures);
+      setActiveCourseId(nextBoot.activeCourseId);
+      setActiveLectureId(nextBoot.activeLectureId);
+      setBundle(nextBoot.activeLectureDetail);
+      setTitleDraft(nextBoot.activeLectureDetail?.lecture.title ?? "");
+      setTranscriptDraft(nextBoot.activeLectureDetail?.lecture.rawTranscriptInput ?? "");
+      setViewMode("split_notes");
+      setShowEmptyCourseForm(false);
+      if (typeof window !== "undefined" && nextBoot.activeLectureId) {
+        window.history.replaceState(null, "", `/notes/${nextBoot.activeLectureId}`);
+      }
+      setStatusNotice({
+        tone: "success",
+        text: "Loaded CS230 sample lecture into your workspace.",
+      });
+    } catch {
+      setStatusNotice({ tone: "error", text: "Network error loading sample lecture." });
+    } finally {
+      setLoadingSample(false);
+    }
+  }
+
   async function handleCreateCourse(e: FormEvent) {
     e.preventDefault();
     if (!newCourseTitle.trim()) return;
@@ -452,33 +756,101 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
       setNewCourseCode("");
       setNewCourseTitle("");
       setShowNewCourse(false);
+      setShowEmptyCourseForm(false);
       setShowNewLecture(true);
+      if (!bundle) {
+        setActiveLectureId(null);
+      }
       setStatusNotice({ tone: "success", text: `Created course "${created.title}".` });
     } catch {
       setStatusNotice({ tone: "error", text: "Network error creating course." });
     }
   }
 
-  async function handleProcessLecture(targetLectureId?: string) {
+  async function handleUpdateCourse(e: FormEvent, courseId: string) {
+    e.preventDefault();
+    if (!editCourseTitle.trim()) return;
+    try {
+      const res = await fetch(`/api/v1/courses/${courseId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: editCourseTitle.trim(),
+          code: editCourseCode.trim() || null,
+          term: editCourseTerm.trim() || null,
+        }),
+      });
+      const json = (await res.json()) as { data?: Course; error?: string };
+      if (!res.ok || !json.data) {
+        setStatusNotice({ tone: "error", text: json.error ?? "Unable to update course." });
+        return;
+      }
+      setCourses((prev) => prev.map((c) => (c.id === courseId ? json.data! : c)));
+      setEditingCourseId(null);
+      setStatusNotice({ tone: "success", text: `Updated "${json.data.title}".` });
+    } catch {
+      setStatusNotice({ tone: "error", text: "Network error updating course." });
+    }
+  }
+
+  async function handleDeleteCourse(courseId: string) {
+    try {
+      const res = await fetch(`/api/v1/courses/${courseId}`, { method: "DELETE" });
+      if (!res.ok) {
+        const json = (await res.json()) as { error?: string };
+        setStatusNotice({ tone: "error", text: json.error ?? "Failed to delete course." });
+        return;
+      }
+
+      const nextCourses = courses.filter((c) => c.id !== courseId);
+      const nextLectures = lectures.filter((l) => l.courseId !== courseId);
+      setCourses(nextCourses);
+      setLectures(nextLectures);
+      setConfirmDeleteCourseId(null);
+
+      const nextCourseId =
+        activeCourseId === courseId ? (nextCourses[0]?.id ?? "") : activeCourseId;
+      setActiveCourseId(nextCourseId);
+
+      if (!bundle || bundle.lecture.courseId === courseId) {
+        const nextLecture =
+          nextLectures.find((l) => l.courseId === nextCourseId) ?? nextLectures[0] ?? null;
+        if (nextLecture) {
+          await loadLecture(nextLecture.id, true);
+        } else {
+          setActiveLectureId(null);
+          setBundle(null);
+          if (typeof window !== "undefined") {
+            window.history.replaceState(null, "", "/");
+          }
+        }
+      }
+    } catch {
+      setStatusNotice({ tone: "error", text: "Network error deleting course." });
+    }
+  }
+
+  async function handleProcessLecture(targetLectureId?: string, draftOverride?: string) {
     const id = targetLectureId ?? activeLectureId;
     if (!id) return;
     setIsProcessing(true);
     setStatusNotice({
       tone: "info",
-      text: "Running evidence pipeline: speaker attribution, ledgered corrections, notes & study cards…",
+      text: "Running evidence pipeline: speaker attribution, ledgered corrections, notes & study cards...",
     });
 
     try {
-      // Save pending transcript draft if edited
+      const activeDraft = draftOverride ?? transcriptDraft;
       if (
-        id === activeLectureId &&
-        bundle &&
-        transcriptDraft.trim() !== (bundle.lecture.rawTranscriptInput ?? "").trim()
+        draftOverride !== undefined ||
+        (id === activeLectureId &&
+          bundle &&
+          activeDraft.trim() !== (bundle.lecture.rawTranscriptInput ?? "").trim())
       ) {
         await fetch(`/api/v1/lectures/${id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ rawTranscriptInput: transcriptDraft }),
+          body: JSON.stringify({ rawTranscriptInput: activeDraft }),
         });
       }
 
@@ -497,7 +869,9 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
       if (!res.ok || !json.data) {
         setStatusNotice({
           tone: "error",
-          text: json.error ?? "Lecture processing failed. Upload audio or paste transcript text first.",
+          text:
+            json.error ??
+            "Lecture processing failed. Upload a transcript, paste notes, or dictate audio first.",
         });
         return;
       }
@@ -553,12 +927,12 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
 
       await loadLecture(createdSummary.id, true);
       if (rawText) {
-        await handleProcessLecture(createdSummary.id);
+        await handleProcessLecture(createdSummary.id, rawText);
       } else {
         setShowSourceDrawer(true);
         setStatusNotice({
           tone: "info",
-          text: "Lecture notebook ready. Start recording mic, upload audio/transcript, or begin writing with your stylus.",
+          text: "Lecture notebook ready. Record mic, attach VTT/SRT/text or audio, or begin writing with your stylus.",
         });
       }
     } catch {
@@ -608,8 +982,10 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
       );
       setStatusNotice({
         tone: "success",
-        text: "Saved transcript input. Click Process Lecture to rebuild evidence & notes.",
+        text: "Saved transcript input. Click Process Lecture to rebuild evidence and notes.",
       });
+    } else {
+      setStatusNotice({ tone: "error", text: "Unable to save transcript draft." });
     }
   }
 
@@ -636,31 +1012,67 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
     }
   }
 
-  async function uploadFilesToActiveLecture(files: File[], autoProcessAfter = false) {
+  async function uploadSingleFile(lectureId: string, file: File) {
+    const durationMs = await measureMediaDurationMs(file);
+
+    if (initialData.blobEnabled && file.size > 3_500_000) {
+      const blob = await uploadToVercelBlob(`lectures/${lectureId}/${file.name}`, file, {
+        access: "public",
+        handleUploadUrl: `/api/v1/lectures/${lectureId}/uploads/blob`,
+      });
+      const regRes = await fetch(`/api/v1/lectures/${lectureId}/uploads`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType: file.type || "application/octet-stream",
+          byteSize: file.size,
+          url: blob.url,
+          ...(durationMs ? { durationMs } : {}),
+        }),
+      });
+      if (!regRes.ok) {
+        const errJson = (await regRes.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errJson.error ?? `Failed to attach ${file.name}`);
+      }
+      return;
+    }
+
+    const form = new FormData();
+    form.append("file", file);
+    if (durationMs) {
+      form.append("durationMs", String(durationMs));
+    }
+    const res = await fetch(`/api/v1/lectures/${lectureId}/uploads`, {
+      method: "POST",
+      body: form,
+    });
+    if (!res.ok) {
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errJson.error ?? `Upload failed for ${file.name}`);
+    }
+  }
+
+  async function uploadFilesToActiveLecture(
+    files: File[],
+    autoProcessAfter = false,
+    draftOverride?: string,
+  ) {
     if (!activeLectureId || files.length === 0) return;
     setIsUploading(true);
     setStatusNotice({
       tone: "info",
-      text: `Uploading ${files.length} source ${files.length === 1 ? "file" : "files"}…`,
+      text: `Uploading ${files.length} source ${files.length === 1 ? "file" : "files"}...`,
     });
 
     try {
       for (const file of files) {
-        const form = new FormData();
-        form.append("file", file);
-        const res = await fetch(`/api/v1/lectures/${activeLectureId}/uploads`, {
-          method: "POST",
-          body: form,
-        });
-        if (!res.ok) {
-          const errJson = (await res.json().catch(() => ({}))) as { error?: string };
-          throw new Error(errJson.error ?? `Upload failed for ${file.name}`);
-        }
+        await uploadSingleFile(activeLectureId, file);
       }
 
       await loadLecture(activeLectureId, false);
       if (autoProcessAfter) {
-        await handleProcessLecture(activeLectureId);
+        await handleProcessLecture(activeLectureId, draftOverride);
       } else {
         setStatusNotice({
           tone: "success",
@@ -677,11 +1089,88 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
     }
   }
 
+  async function handleRemoveAsset(assetId: string) {
+    if (!activeLectureId) return;
+    setRemovingAssetId(assetId);
+    try {
+      const res = await fetch(
+        `/api/v1/lectures/${activeLectureId}/uploads?assetId=${encodeURIComponent(assetId)}`,
+        { method: "DELETE" },
+      );
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        setStatusNotice({ tone: "error", text: json.error ?? "Unable to remove source file." });
+        return;
+      }
+      await loadLecture(activeLectureId, false);
+      setStatusNotice({ tone: "info", text: "Removed attached source asset." });
+    } finally {
+      setRemovingAssetId(null);
+    }
+  }
+
   function handleFileInputChange(e: ChangeEvent<HTMLInputElement>) {
     const fileList = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = "";
     if (fileList.length > 0) {
       void uploadFilesToActiveLecture(fileList, false);
+    }
+  }
+
+  function startSpeechRecognition() {
+    if (typeof window === "undefined") return false;
+    const win = window as Window & {
+      SpeechRecognition?: SpeechRecognitionConstructor;
+      webkitSpeechRecognition?: SpeechRecognitionConstructor;
+    };
+    const RecognitionCtor = win.SpeechRecognition ?? win.webkitSpeechRecognition;
+    if (!RecognitionCtor) return false;
+
+    try {
+      const recognition = new RecognitionCtor();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = "en-US";
+
+      recognition.onresult = (event) => {
+        const elapsed = Math.max(0, Math.round(performance.now() - recordStartPerfRef.current));
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const result = event.results[i];
+          const text = result?.[0]?.transcript?.trim() ?? "";
+          if (!text) continue;
+          if (result?.isFinal) {
+            dictatedLinesRef.current.push(`[${formatTimestamp(elapsed)}] Instructor: ${text}`);
+          } else {
+            interim = `${interim} ${text}`.trim();
+          }
+        }
+        setLiveDictationInterim(interim);
+      };
+
+      recognition.onerror = () => {
+        // Non-fatal: MediaRecorder still captures audio even if browser speech recognition stalls
+      };
+
+      recognition.onend = () => {
+        if (isRecordingRef.current) {
+          try {
+            recognition.start();
+          } catch {
+            setDictationActive(false);
+          }
+        } else {
+          setDictationActive(false);
+        }
+      };
+
+      recognition.start();
+      speechRecognitionRef.current = recognition;
+      setDictationActive(true);
+      return true;
+    } catch {
+      setDictationActive(false);
+      return false;
     }
   }
 
@@ -717,6 +1206,9 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
         : new MediaRecorder(stream);
 
       recordedChunksRef.current = [];
+      dictatedLinesRef.current = [];
+      setLiveDictationInterim("");
+
       recorder.ondataavailable = (event) => {
         if (event.data && event.data.size > 0) {
           recordedChunksRef.current.push(event.data);
@@ -724,13 +1216,39 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
       };
 
       recorder.onstop = () => {
+        isRecordingRef.current = false;
         if (recordTimerRef.current) {
           clearInterval(recordTimerRef.current);
           recordTimerRef.current = null;
         }
+        try {
+          speechRecognitionRef.current?.stop();
+        } catch {
+          // Ignore stop errors
+        }
+        speechRecognitionRef.current = null;
+        setDictationActive(false);
+
         stream.getTracks().forEach((track) => track.stop());
         mediaStreamRef.current = null;
         setIsRecording(false);
+
+        const interimSnapshot = liveDictationInterim.trim();
+        const extraLines = [...dictatedLinesRef.current];
+        if (interimSnapshot) {
+          const finalElapsed = Math.max(
+            0,
+            Math.round(performance.now() - recordStartPerfRef.current),
+          );
+          extraLines.push(`[${formatTimestamp(finalElapsed)}] Instructor: ${interimSnapshot}`);
+        }
+        setLiveDictationInterim("");
+
+        let mergedDraft = transcriptDraftRef.current.trim();
+        if (extraLines.length > 0) {
+          mergedDraft = [mergedDraft, ...extraLines].filter(Boolean).join("\n");
+          setTranscriptDraft(mergedDraft);
+        }
 
         const mime = recorder.mimeType || "audio/webm";
         const ext = mime.includes("ogg")
@@ -745,16 +1263,25 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
             `lecture-recording-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.${ext}`,
             { type: mime },
           );
-          void uploadFilesToActiveLecture([recordedFile], true);
+          void uploadFilesToActiveLecture(
+            [recordedFile],
+            true,
+            extraLines.length > 0 ? mergedDraft : undefined,
+          );
+        } else if (extraLines.length > 0) {
+          void handleProcessLecture(activeLectureId, mergedDraft);
         }
       };
 
       mediaRecorderRef.current = recorder;
       recordStartPerfRef.current = performance.now();
+      isRecordingRef.current = true;
       setRecordingMs(0);
       setCurrentTimeMs(0);
       setIsRecording(true);
       recorder.start(500);
+
+      const hasSpeech = startSpeechRecognition();
 
       recordTimerRef.current = setInterval(() => {
         const elapsed = Math.round(performance.now() - recordStartPerfRef.current);
@@ -764,9 +1291,12 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
 
       setStatusNotice({
         tone: "info",
-        text: "Recording live lecture audio — stylus strokes drawn right now are automatically timestamped to the recording.",
+        text: hasSpeech
+          ? "Recording audio and live browser speech dictation; stylus strokes are timestamped automatically."
+          : "Recording live lecture audio; stylus strokes drawn now are automatically timestamped.",
       });
     } catch {
+      isRecordingRef.current = false;
       setStatusNotice({
         tone: "error",
         text: "Microphone permission was denied or no audio input device is available.",
@@ -775,6 +1305,12 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
   }
 
   function stopMicrophoneRecording() {
+    isRecordingRef.current = false;
+    try {
+      speechRecognitionRef.current?.stop();
+    } catch {
+      // Ignore stop errors
+    }
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       mediaRecorderRef.current.stop();
     }
@@ -817,11 +1353,108 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
     );
   }, []);
 
+  const handleClipDeleted = useCallback((clipId: string) => {
+    setActiveClip((curr) => (curr?.id === clipId ? null : curr));
+    setBundle((prev) =>
+      prev ? { ...prev, clips: prev.clips.filter((c) => c.id !== clipId) } : prev,
+    );
+  }, []);
+
+  const handleSegmentUpdated = useCallback((segment: TranscriptSegment) => {
+    setBundle((prev) =>
+      prev
+        ? {
+            ...prev,
+            transcript: prev.transcript.map((item) =>
+              item.id === segment.id ? segment : item,
+            ),
+          }
+        : prev,
+    );
+  }, []);
+
+  const handleFlashcardsChange = useCallback((updated: Flashcard[]) => {
+    setBundle((prev) => (prev ? { ...prev, flashcards: updated } : prev));
+  }, []);
+
   const showZoomControl = viewMode === "split_notes" || viewMode === "notes";
+
+  function renderInkPane() {
+    if (!bundle) return null;
+    return (
+      <InkNotebook
+        key={bundle.lecture.id}
+        lectureId={bundle.lecture.id}
+        workspaceId={bundle.lecture.workspaceId}
+        initialPages={bundle.inkPages}
+        onPagesChange={handleInkPagesChange}
+        linkContext={{
+          lectureDurationMs: effectiveDurationMs,
+          currentTimeMs,
+          isAudioActive: isPlaying || isRecording || currentTimeMs > 0,
+          notes: bundle.notes,
+          transcript: bundle.transcript,
+          clips: bundle.clips,
+          onSeekAudioMs: (ms) => seekAudioMs(ms, true),
+          onOpenNoteBlock: (blockId) => {
+            setHighlightedBlockId(blockId);
+            if (viewMode !== "split_notes") setViewMode("split_notes");
+          },
+          onOpenTranscriptSegment: (segId) => {
+            setSelectedSegmentId(segId);
+            if (viewMode !== "split_transcript") setViewMode("split_transcript");
+          },
+          onPlayClip: handlePlayClip,
+        }}
+      />
+    );
+  }
+
+  function renderNotesPane() {
+    if (!bundle) return null;
+    return (
+      <SemanticNotesView
+        lectureId={bundle.lecture.id}
+        notes={bundle.notes}
+        clips={bundle.clips}
+        zoomLevel={zoomLevel}
+        currentTimeMs={currentTimeMs}
+        highlightedBlockId={highlightedBlockId}
+        onCitationClick={handleCitationClick}
+        onPlayClip={handlePlayClip}
+        onNotesSaved={handleNotesSaved}
+        onTriggerProcess={() => void handleProcessLecture()}
+        isProcessing={isProcessing}
+      />
+    );
+  }
+
+  function renderTranscriptPane() {
+    if (!bundle) return null;
+    return (
+      <TranscriptInspector
+        lectureId={bundle.lecture.id}
+        segments={bundle.transcript}
+        clips={bundle.clips}
+        currentTimeMs={currentTimeMs}
+        selectedSegmentId={selectedSegmentId}
+        onSelectSegment={(seg) => setSelectedSegmentId(seg.id)}
+        onSeekAudioMs={(ms) => seekAudioMs(ms, true)}
+        onPlayClip={handlePlayClip}
+        onClipCreated={handleClipCreated}
+        onClipDeleted={handleClipDeleted}
+        onSegmentUpdated={handleSegmentUpdated}
+      />
+    );
+  }
 
   return (
     <div className={`nb-shell ${sidebarOpen ? "" : "is-sidebar-collapsed"}`}>
-      {/* Hidden audio elements */}
+      <a href="#main-workspace" className="skip-link">
+        Skip to workspace
+      </a>
+
+      {/* Hidden audio and file input elements */}
       <audio
         ref={audioRef}
         src={bundle?.lecture.audioUrl ?? undefined}
@@ -845,10 +1478,18 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
         ref={clipAudioRef}
         preload="none"
         onTimeUpdate={(e) => {
-          if (activeClip) {
+          if (!activeClip?.cloudUrl) return;
+          if (isPreSlicedClipUrl(activeClip.cloudUrl)) {
             setCurrentTimeMs(
               activeClip.startMs + Math.round(e.currentTarget.currentTime * 1000),
             );
+          } else {
+            const posMs = Math.round(e.currentTarget.currentTime * 1000);
+            setCurrentTimeMs(posMs);
+            if (posMs >= activeClip.endMs) {
+              e.currentTarget.pause();
+              setActiveClip(null);
+            }
           }
         }}
         onEnded={() => setActiveClip(null)}
@@ -862,38 +1503,197 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
         onChange={handleFileInputChange}
       />
 
+      {/* Native Account Modal */}
+      <dialog
+        ref={accountDialogRef}
+        className="account-dialog"
+        aria-labelledby={accountDialogTitleId}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) closeAccountDialog();
+        }}
+      >
+        <div className="account-dialog-inner">
+          <div className="account-dialog-head">
+            <div>
+              <h2 id={accountDialogTitleId}>
+                {currentUser ? "Workspace Account" : "Sync Your Workspace"}
+              </h2>
+              <p className="muted-meta" style={{ margin: "2px 0 0" }}>
+                {currentUser
+                  ? "Signed-in account synced with cloud storage."
+                  : "Sign in or create an account to keep your guest workspace across devices."}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={closeAccountDialog}
+              aria-label="Close account dialog"
+            >
+              <X size={15} aria-hidden="true" />
+            </button>
+          </div>
+
+          {authError && (
+            <div className="error-banner" role="alert">
+              {authError}
+            </div>
+          )}
+
+          {currentUser ? (
+            <div className="account-dialog-form">
+              <div className="inspector-mastery-card">
+                <div className="mastery-bar-header">
+                  <span>Signed in as</span>
+                  <strong>{currentUser.displayName ?? "Notebook user"}</strong>
+                </div>
+                <p className="muted-meta" style={{ margin: 0 }}>
+                  {currentUser.email ?? "Local user"} · Workspace {initialData.workspace.id}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={authSubmitting}
+                onClick={() => void handleSignOut()}
+              >
+                {authSubmitting ? "Signing out..." : "Sign out to fresh guest session"}
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="account-dialog-tabs" role="tablist" aria-label="Account mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={authMode === "login"}
+                  className={`mode-pill ${authMode === "login" ? "active" : ""}`}
+                  onClick={() => {
+                    setAuthMode("login");
+                    setAuthError(null);
+                  }}
+                >
+                  Sign in
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={authMode === "register"}
+                  className={`mode-pill ${authMode === "register" ? "active" : ""}`}
+                  onClick={() => {
+                    setAuthMode("register");
+                    setAuthError(null);
+                  }}
+                >
+                  Create account
+                </button>
+              </div>
+
+              <form className="account-dialog-form" onSubmit={(e) => void handleAuthSubmit(e)}>
+                {authMode === "register" && (
+                  <label className="field-label" htmlFor={`${shellId}-auth-name`}>
+                    <span>Display name</span>
+                    <input
+                      id={`${shellId}-auth-name`}
+                      type="text"
+                      value={authName}
+                      onChange={(e) => setAuthName(e.target.value)}
+                      placeholder="Ada Lovelace"
+                      required
+                    />
+                  </label>
+                )}
+
+                <label className="field-label" htmlFor={`${shellId}-auth-email`}>
+                  <span>Email address</span>
+                  <input
+                    id={`${shellId}-auth-email`}
+                    type="email"
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    placeholder="you@university.edu"
+                    required
+                  />
+                </label>
+
+                <label className="field-label" htmlFor={`${shellId}-auth-password`}>
+                  <span>Password</span>
+                  <input
+                    id={`${shellId}-auth-password`}
+                    type="password"
+                    minLength={authMode === "register" ? 8 : 1}
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    placeholder={authMode === "register" ? "At least 8 characters" : "Enter password"}
+                    required
+                  />
+                </label>
+
+                <button type="submit" className="btn-primary" disabled={authSubmitting}>
+                  {authSubmitting
+                    ? "Working..."
+                    : authMode === "register"
+                      ? "Create account & claim workspace"
+                      : "Sign in to workspace"}
+                </button>
+              </form>
+            </>
+          )}
+        </div>
+      </dialog>
+
       {/* Left Course & Lecture Sidebar */}
       {sidebarOpen && (
         <button
           type="button"
           className="nb-sidebar-backdrop"
-          aria-label="Close sidebar"
+          aria-label="Close course navigation drawer"
           onClick={() => setSidebarOpen(false)}
         />
       )}
       {sidebarOpen && (
-        <aside className="nb-sidebar" aria-label="Courses and lectures">
+        <aside
+          id={sidebarNavId}
+          className="nb-sidebar"
+          aria-label="Courses and lectures"
+        >
           <div className="nb-brand-row">
             <div className="nb-brand">
-              <span className="nb-brand-mark" aria-hidden="true">
-                <BookOpen size={16} />
-              </span>
+              <span className="nb-brand-rule" aria-hidden="true" />
               <div>
                 <div className="nb-brand-title">Note KB</div>
                 <div className="nb-brand-sub">
-                  {initialData.mode === "supabase" ? "Cloud Workspace" : "Local Notebook"}
+                  {initialData.mode === "postgres" ? "Cloud Workspace" : "Local Notebook"}
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => setSidebarOpen(false)}
-              title="Collapse sidebar"
-              aria-label="Collapse sidebar"
-            >
-              <PanelLeftClose size={16} />
-            </button>
+            <div className="composer-btns">
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={toggleTheme}
+                aria-pressed={theme === "dark"}
+                aria-label={
+                  theme === "dark" ? "Switch to light paper theme" : "Switch to dark walnut theme"
+                }
+                title={theme === "dark" ? "Light theme" : "Dark theme"}
+              >
+                {theme === "dark" ? (
+                  <Sun size={15} aria-hidden="true" />
+                ) : (
+                  <Moon size={15} aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setSidebarOpen(false)}
+                title="Collapse sidebar"
+                aria-label="Collapse sidebar"
+              >
+                <PanelLeftClose size={16} aria-hidden="true" />
+              </button>
+            </div>
           </div>
 
           {/* Course Switcher */}
@@ -905,53 +1705,176 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                 className="text-action-btn"
                 onClick={() => setShowNewCourse((v) => !v)}
               >
-                <FolderPlus size={13} />
+                <FolderPlus size={13} aria-hidden="true" />
                 <span>New</span>
               </button>
             </div>
 
-            <div className="course-pill-list" role="tablist" aria-label="Courses">
-              {courses.map((course) => {
-                const isSelected = course.id === activeCourseId;
-                return (
-                  <button
-                    key={course.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    className={`course-pill ${isSelected ? "is-active" : ""}`}
-                    onClick={() => handleCourseSelect(course.id)}
-                  >
-                    <span className="course-code">{course.code || "COURSE"}</span>
-                    <span className="course-name">{course.title}</span>
-                  </button>
-                );
-              })}
-            </div>
+            {courses.length === 0 ? (
+              <p className="sidebar-empty-hint" style={{ marginTop: 0 }}>
+                No courses yet. Create your first course or load the sample lecture below.
+              </p>
+            ) : (
+              <div className="course-pill-list" role="tablist" aria-label="Courses">
+                {courses.map((course) => {
+                  const isSelected = course.id === activeCourseId;
+                  const isEditingThis = editingCourseId === course.id;
+                  const confirmingDelete = confirmDeleteCourseId === course.id;
+
+                  if (isEditingThis) {
+                    return (
+                      <form
+                        key={course.id}
+                        className="sidebar-inline-form"
+                        onSubmit={(e) => void handleUpdateCourse(e, course.id)}
+                      >
+                        <div className="form-row-2">
+                          <label className="field-label" htmlFor={`${shellId}-edit-code`}>
+                            <span>Code</span>
+                            <input
+                              id={`${shellId}-edit-code`}
+                              type="text"
+                              value={editCourseCode}
+                              onChange={(e) => setEditCourseCode(e.target.value)}
+                            />
+                          </label>
+                          <label className="field-label" htmlFor={`${shellId}-edit-term`}>
+                            <span>Term</span>
+                            <input
+                              id={`${shellId}-edit-term`}
+                              type="text"
+                              value={editCourseTerm}
+                              onChange={(e) => setEditCourseTerm(e.target.value)}
+                            />
+                          </label>
+                        </div>
+                        <label className="field-label" htmlFor={`${shellId}-edit-title`}>
+                          <span>Title</span>
+                          <input
+                            id={`${shellId}-edit-title`}
+                            type="text"
+                            value={editCourseTitle}
+                            onChange={(e) => setEditCourseTitle(e.target.value)}
+                            required
+                          />
+                        </label>
+                        <div className="sidebar-form-actions">
+                          <button type="submit" className="btn-primary btn-xs">
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-ghost btn-xs"
+                            onClick={() => setEditingCourseId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={course.id}
+                      className={`course-pill-row ${isSelected ? "is-active" : ""}`}
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={isSelected}
+                        className="course-pill"
+                        onClick={() => handleCourseSelect(course.id)}
+                      >
+                        <span className="course-code">{course.code || "COURSE"}</span>
+                        <span className="course-name">{course.title}</span>
+                      </button>
+
+                      {confirmingDelete ? (
+                        <div className="lecture-delete-confirm">
+                          <button
+                            type="button"
+                            className="btn-danger-xs"
+                            onClick={() => void handleDeleteCourse(course.id)}
+                          >
+                            Delete
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-ghost btn-xs"
+                            onClick={() => setConfirmDeleteCourseId(null)}
+                          >
+                            No
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="icon-btn-subtle"
+                            aria-label={`Edit course ${course.title}`}
+                            title="Edit course"
+                            onClick={() => {
+                              setEditingCourseId(course.id);
+                              setEditCourseCode(course.code ?? "");
+                              setEditCourseTerm(course.term ?? "");
+                              setEditCourseTitle(course.title);
+                            }}
+                          >
+                            <Pencil size={12} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn-subtle"
+                            aria-label={`Delete course ${course.title}`}
+                            title="Delete course"
+                            onClick={() => setConfirmDeleteCourseId(course.id)}
+                          >
+                            <Trash2 size={12} aria-hidden="true" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             {showNewCourse && (
-              <form className="sidebar-inline-form" onSubmit={handleCreateCourse}>
+              <form className="sidebar-inline-form" onSubmit={(e) => void handleCreateCourse(e)}>
                 <div className="form-row-2">
-                  <input
-                    type="text"
-                    placeholder="Code (e.g. PHYS 201)"
-                    value={newCourseCode}
-                    onChange={(e) => setNewCourseCode(e.target.value)}
-                  />
-                  <input
-                    type="text"
-                    placeholder="Term"
-                    value={newCourseTerm}
-                    onChange={(e) => setNewCourseTerm(e.target.value)}
-                  />
+                  <label className="field-label" htmlFor={`${shellId}-new-course-code`}>
+                    <span>Code</span>
+                    <input
+                      id={`${shellId}-new-course-code`}
+                      type="text"
+                      placeholder="PHYS 201"
+                      value={newCourseCode}
+                      onChange={(e) => setNewCourseCode(e.target.value)}
+                    />
+                  </label>
+                  <label className="field-label" htmlFor={`${shellId}-new-course-term`}>
+                    <span>Term</span>
+                    <input
+                      id={`${shellId}-new-course-term`}
+                      type="text"
+                      placeholder="Fall 2026"
+                      value={newCourseTerm}
+                      onChange={(e) => setNewCourseTerm(e.target.value)}
+                    />
+                  </label>
                 </div>
-                <input
-                  type="text"
-                  required
-                  placeholder="Course title (e.g. Electromagnetism)"
-                  value={newCourseTitle}
-                  onChange={(e) => setNewCourseTitle(e.target.value)}
-                />
+                <label className="field-label" htmlFor={`${shellId}-new-course-title`}>
+                  <span>Course title</span>
+                  <input
+                    id={`${shellId}-new-course-title`}
+                    type="text"
+                    required
+                    placeholder="Electromagnetism"
+                    value={newCourseTitle}
+                    onChange={(e) => setNewCourseTitle(e.target.value)}
+                  />
+                </label>
                 <div className="sidebar-form-actions">
                   <button type="submit" className="btn-primary btn-xs">
                     Create Course
@@ -971,34 +1894,42 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
           {/* Lectures in Active Course */}
           <div className="sidebar-section sidebar-lectures-section">
             <div className="sidebar-section-head">
-              <span className="sidebar-label">
-                Lectures ({courseLectures.length})
-              </span>
-              <button
-                type="button"
-                className="text-action-btn"
-                onClick={() => setShowNewLecture((v) => !v)}
-              >
-                <Plus size={13} />
-                <span>New Lecture</span>
-              </button>
+              <span className="sidebar-label">Lectures ({courseLectures.length})</span>
+              {activeCourseId && (
+                <button
+                  type="button"
+                  className="text-action-btn"
+                  onClick={() => setShowNewLecture((v) => !v)}
+                >
+                  <Plus size={13} aria-hidden="true" />
+                  <span>New Lecture</span>
+                </button>
+              )}
             </div>
 
-            {showNewLecture && (
-              <form className="sidebar-inline-form" onSubmit={handleCreateLecture}>
-                <input
-                  type="text"
-                  required
-                  placeholder="Lecture title (e.g. Lec 4 — Backpropagation)"
-                  value={newLectureTitle}
-                  onChange={(e) => setNewLectureTitle(e.target.value)}
-                />
-                <textarea
-                  rows={4}
-                  placeholder="Optional: paste VTT/SRT/[00:12] transcript or raw lecture notes to process immediately…"
-                  value={newLectureTranscript}
-                  onChange={(e) => setNewLectureTranscript(e.target.value)}
-                />
+            {showNewLecture && activeCourseId && (
+              <form className="sidebar-inline-form" onSubmit={(e) => void handleCreateLecture(e)}>
+                <label className="field-label" htmlFor={`${shellId}-new-lec-title`}>
+                  <span>Lecture title</span>
+                  <input
+                    id={`${shellId}-new-lec-title`}
+                    type="text"
+                    required
+                    placeholder="Lec 4: Backpropagation"
+                    value={newLectureTitle}
+                    onChange={(e) => setNewLectureTitle(e.target.value)}
+                  />
+                </label>
+                <label className="field-label" htmlFor={`${shellId}-new-lec-text`}>
+                  <span>Transcript or notes (optional)</span>
+                  <textarea
+                    id={`${shellId}-new-lec-text`}
+                    rows={4}
+                    placeholder="Paste VTT, SRT, [00:12] turns, or lecture notes..."
+                    value={newLectureTranscript}
+                    onChange={(e) => setNewLectureTranscript(e.target.value)}
+                  />
+                </label>
                 <div className="sidebar-form-actions">
                   <button type="submit" className="btn-primary btn-xs">
                     Create Notebook
@@ -1017,7 +1948,9 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
             <div className="lecture-nav-list">
               {courseLectures.length === 0 ? (
                 <p className="sidebar-empty-hint">
-                  No lectures in this course yet. Create one above to start writing or recording.
+                  {activeCourseId
+                    ? "No lectures in this course yet. Create one above to start writing or recording."
+                    : "Select or create a course above first."}
                 </p>
               ) : (
                 courseLectures.map((lec) => {
@@ -1072,7 +2005,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                           title="Delete lecture"
                           aria-label={`Delete ${lec.title}`}
                         >
-                          <Trash2 size={13} />
+                          <Trash2 size={13} aria-hidden="true" />
                         </button>
                       )}
                     </div>
@@ -1082,24 +2015,54 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
             </div>
           </div>
 
-          {/* Spaced-Repetition Due Footer */}
+          {/* Account, Sample & Spaced-Repetition Due Footer */}
           <div className="sidebar-footer">
+            {bundle && (
+              <button
+                type="button"
+                className={`study-due-card ${viewMode === "study" ? "is-active" : ""}`}
+                onClick={() => setViewMode("study")}
+              >
+                <GraduationCap size={18} aria-hidden="true" />
+                <div className="study-due-copy">
+                  <strong>Study &amp; Mastery</strong>
+                  <span>
+                    {dueCount > 0
+                      ? `${dueCount} ${dueCount === 1 ? "concept needs" : "concepts need"} review`
+                      : "All course concepts up to date"}
+                  </span>
+                </div>
+                {dueCount > 0 && <span className="due-count-pill">{dueCount}</span>}
+              </button>
+            )}
+
             <button
               type="button"
-              className={`study-due-card ${viewMode === "study" ? "is-active" : ""}`}
-              onClick={() => setViewMode("study")}
+              className="btn-secondary btn-xs sidebar-sample-btn"
+              disabled={loadingSample}
+              onClick={() => void handleLoadSampleLecture()}
             >
-              <GraduationCap size={18} />
-              <div className="study-due-copy">
-                <strong>Study &amp; Mastery</strong>
-                <span>
-                  {dueCount > 0
-                    ? `${dueCount} ${dueCount === 1 ? "concept needs" : "concepts need"} review`
-                    : "All course concepts up to date"}
-                </span>
-              </div>
-              {dueCount > 0 && <span className="due-count-pill">{dueCount}</span>}
+              <BookOpen size={13} aria-hidden="true" />
+              <span>{loadingSample ? "Loading CS230 sample..." : "Load CS230 sample"}</span>
             </button>
+
+            <div className="sidebar-account-row">
+              <span className="muted-meta" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {currentUser ? currentUser.displayName || currentUser.email : "Private guest workspace"}
+              </span>
+              <button
+                type="button"
+                className="btn-ghost btn-xs"
+                onClick={() => openAccountDialog(currentUser ? "login" : "login")}
+              >
+                {currentUser ? (
+                  <UserCheck size={13} aria-hidden="true" />
+                ) : (
+                  <UserCircle2 size={13} aria-hidden="true" />
+                )}
+                <span>{currentUser ? "Account" : "Sign in"}</span>
+              </button>
+            </div>
           </div>
         </aside>
       )}
@@ -1113,12 +2076,13 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
               {!sidebarOpen && (
                 <button
                   type="button"
-                  className="icon-btn"
+                  className="btn-secondary btn-xs mobile-rail-trigger"
                   onClick={() => setSidebarOpen(true)}
-                  title="Open sidebar"
-                  aria-label="Open sidebar"
+                  aria-expanded={sidebarOpen}
+                  aria-controls={sidebarNavId}
                 >
-                  <PanelLeftOpen size={17} />
+                  <PanelLeftOpen size={14} aria-hidden="true" />
+                  <span>Courses</span>
                 </button>
               )}
 
@@ -1131,7 +2095,11 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
               {bundle ? (
                 editingTitle ? (
                   <div className="title-edit-inline">
+                    <label htmlFor={`${shellId}-title-edit`} className="sr-only">
+                      Lecture title
+                    </label>
                     <input
+                      id={`${shellId}-title-edit`}
                       type="text"
                       value={titleDraft}
                       onChange={(e) => setTitleDraft(e.target.value)}
@@ -1150,7 +2118,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                       onClick={() => void handleSaveTitle()}
                       aria-label="Save title"
                     >
-                      <Check size={15} />
+                      <Check size={15} aria-hidden="true" />
                     </button>
                   </div>
                 ) : (
@@ -1166,12 +2134,12 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                       title="Rename lecture"
                       aria-label="Rename lecture"
                     >
-                      <Pencil size={13} />
+                      <Pencil size={13} aria-hidden="true" />
                     </button>
                   </div>
                 )
               ) : (
-                <h1>Select or create a lecture</h1>
+                <h1>{courses.length === 0 ? "Note KB Workspace" : "Select or create a lecture"}</h1>
               )}
 
               {bundle?.lecture.professorConfidence ? (
@@ -1184,75 +2152,129 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
               ) : null}
             </div>
 
-            {/* Capture, Upload, Source & Process Actions */}
-            {bundle && (
-              <div className="nb-capture-actions">
-                {isRecording ? (
-                  <button
-                    type="button"
-                    className="btn-record is-recording"
-                    onClick={stopMicrophoneRecording}
-                  >
-                    <Square size={13} />
-                    <span>Stop &amp; Process ({formatTimestamp(recordingMs)})</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn-record"
-                    onClick={() => void startMicrophoneRecording()}
-                    disabled={isProcessing || isUploading}
-                    title="Record live lecture audio while taking timestamped stylus notes"
-                  >
-                    <Mic size={14} />
-                    <span>Record Mic</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={isUploading || isProcessing}
-                  title="Upload lecture audio (.opus, .mp3, .wav, .webm, .m4a) or transcript (.vtt, .srt, .txt)"
-                >
-                  {isUploading ? <Loader2 size={14} className="spin" /> : <FileUp size={14} />}
-                  <span>Upload Audio / VTT</span>
-                </button>
-
-                <button
-                  type="button"
-                  className={`btn-secondary ${showSourceDrawer ? "is-active" : ""}`}
-                  onClick={() => setShowSourceDrawer((v) => !v)}
-                >
-                  <FileText size={14} />
-                  <span>Source Text</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="btn-primary"
-                  onClick={() => void handleProcessLecture()}
-                  disabled={isProcessing || isRecording}
-                >
-                  {isProcessing ? (
-                    <Loader2 size={14} className="spin" />
-                  ) : bundle.lecture.status === "ready" ? (
-                    <RefreshCw size={14} />
+            {/* Capture, Upload, Source & Account Controls */}
+            <div className="nb-capture-actions">
+              {bundle && (
+                <>
+                  {isRecording ? (
+                    <button
+                      type="button"
+                      className="btn-record is-recording"
+                      onClick={stopMicrophoneRecording}
+                    >
+                      <Square size={13} aria-hidden="true" />
+                      <span>Stop &amp; Process ({formatTimestamp(recordingMs)})</span>
+                    </button>
                   ) : (
-                    <Sparkles size={14} />
+                    <button
+                      type="button"
+                      className="btn-record"
+                      onClick={() => void startMicrophoneRecording()}
+                      disabled={isProcessing || isUploading}
+                      title="Record live lecture audio while taking timestamped stylus notes"
+                    >
+                      <Mic size={14} aria-hidden="true" />
+                      <span>Record Mic</span>
+                    </button>
                   )}
-                  <span>
-                    {isProcessing
-                      ? "Processing…"
-                      : bundle.lecture.status === "ready"
-                        ? "Reprocess"
-                        : "Process Lecture"}
-                  </span>
-                </button>
-              </div>
-            )}
+
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isUploading || isProcessing}
+                    title="Upload lecture audio (.opus, .mp3, .wav, .webm, .m4a) or transcript (.vtt, .srt, .txt)"
+                  >
+                    {isUploading ? (
+                      <Loader2 size={14} className="spin" aria-hidden="true" />
+                    ) : (
+                      <FileUp size={14} aria-hidden="true" />
+                    )}
+                    <span>Upload Audio / VTT</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`btn-secondary ${showSourceDrawer ? "is-active" : ""}`}
+                    onClick={() => setShowSourceDrawer((v) => !v)}
+                  >
+                    <FileText size={14} aria-hidden="true" />
+                    <span>Source Text</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => void handleProcessLecture()}
+                    disabled={isProcessing || isRecording}
+                  >
+                    {isProcessing ? (
+                      <Loader2 size={14} className="spin" aria-hidden="true" />
+                    ) : bundle.lecture.status === "ready" ? (
+                      <RefreshCw size={14} aria-hidden="true" />
+                    ) : (
+                      <Play size={14} aria-hidden="true" />
+                    )}
+                    <span>
+                      {isProcessing
+                        ? "Processing..."
+                        : bundle.lecture.status === "ready"
+                          ? "Reprocess"
+                          : "Process Lecture"}
+                    </span>
+                  </button>
+                </>
+              )}
+
+              {!sidebarOpen && (
+                <>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={toggleTheme}
+                    aria-pressed={theme === "dark"}
+                    aria-label={
+                      theme === "dark"
+                        ? "Switch to light paper theme"
+                        : "Switch to dark walnut theme"
+                    }
+                  >
+                    {theme === "dark" ? (
+                      <Sun size={15} aria-hidden="true" />
+                    ) : (
+                      <Moon size={15} aria-hidden="true" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    onClick={() => openAccountDialog("login")}
+                  >
+                    {currentUser ? (
+                      <UserCheck size={13} aria-hidden="true" />
+                    ) : (
+                      <UserCircle2 size={13} aria-hidden="true" />
+                    )}
+                    <span>{currentUser ? currentUser.displayName || "Account" : "Sign in"}</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
+
+          {/* Live Dictation Strip during Recording */}
+          {isRecording && (
+            <div className="live-dictation-strip" role="status" aria-live="polite">
+              <span className="live-dictation-dot" aria-hidden="true" />
+              <strong>{dictationActive ? "Live dictation:" : "Live audio:"}</strong>
+              <span>
+                {liveDictationInterim ||
+                  (dictationActive
+                    ? "Listening for spoken lecture turns..."
+                    : "Recording microphone stream; attach transcript text or use an ASR key after stopping.")}
+              </span>
+            </div>
+          )}
 
           {/* Synchronized Audio Timeline Bar */}
           {bundle && (
@@ -1271,7 +2293,11 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                 }
                 aria-label={isPlaying ? "Pause lecture audio" : "Play lecture audio"}
               >
-                {isPlaying ? <Pause size={15} /> : <Play size={15} />}
+                {isPlaying ? (
+                  <Pause size={15} aria-hidden="true" />
+                ) : (
+                  <Play size={15} aria-hidden="true" />
+                )}
               </button>
 
               <span className="audio-time-readout">
@@ -1303,9 +2329,9 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
 
               {activeClip && (
                 <div className="active-clip-badge">
-                  <Volume2 size={13} />
+                  <Volume2 size={13} aria-hidden="true" />
                   <span>
-                    Clip {formatTimestamp(activeClip.startMs)}–
+                    Clip {formatTimestamp(activeClip.startMs)} to{" "}
                     {formatTimestamp(activeClip.endMs)}
                   </span>
                   <button
@@ -1313,16 +2339,17 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                     onClick={stopClipPlayback}
                     aria-label="Stop clip preview"
                   >
-                    <X size={12} />
+                    <X size={12} aria-hidden="true" />
                   </button>
                 </div>
               )}
 
-              <div className="playback-rate-group" aria-label="Playback speed">
+              <div className="playback-rate-group" role="group" aria-label="Playback speed">
                 {PLAYBACK_RATES.map((rate) => (
                   <button
                     key={rate}
                     type="button"
+                    aria-pressed={playbackRate === rate}
                     className={`rate-btn ${playbackRate === rate ? "is-active" : ""}`}
                     onClick={() => handleChangePlaybackRate(rate)}
                   >
@@ -1341,7 +2368,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                   <strong>Lecture Source Material &amp; Transcript Input</strong>
                   <p>
                     Attach audio/video files or paste WebVTT, SRT, timestamped turns (
-                    <code>[00:15] Prof: …</code>), or raw notes. Raw ASR evidence and AI
+                    <code>[00:15] Prof: ...</code>), or raw notes. Raw ASR evidence and AI
                     reconstructions remain strictly separated.
                   </p>
                 </div>
@@ -1351,7 +2378,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                   onClick={() => setShowSourceDrawer(false)}
                   aria-label="Close source drawer"
                 >
-                  <X size={15} />
+                  <X size={15} aria-hidden="true" />
                 </button>
               </div>
 
@@ -1359,20 +2386,33 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                 <div className="source-asset-chips">
                   {bundle.lecture.sourceAssets.map((asset) => (
                     <span key={asset.id} className="source-asset-chip">
-                      <AudioLines size={13} />
+                      <AudioLines size={13} aria-hidden="true" />
                       <span>{asset.fileName}</span>
                       <small>{Math.max(1, Math.round(asset.byteSize / 1024))} KB</small>
+                      <button
+                        type="button"
+                        className="source-asset-remove"
+                        aria-label={`Remove asset ${asset.fileName}`}
+                        disabled={removingAssetId === asset.id}
+                        onClick={() => void handleRemoveAsset(asset.id)}
+                      >
+                        <X size={12} aria-hidden="true" />
+                      </button>
                     </span>
                   ))}
                 </div>
               )}
 
-              <textarea
-                rows={5}
-                value={transcriptDraft}
-                onChange={(e) => setTranscriptDraft(e.target.value)}
-                placeholder="Paste WebVTT, SRT, timestamped transcript ([00:12] Instructor: ...), or lecture text here…"
-              />
+              <label className="field-label" htmlFor={`${shellId}-source-transcript`}>
+                <span>Transcript or source notes</span>
+                <textarea
+                  id={`${shellId}-source-transcript`}
+                  rows={5}
+                  value={transcriptDraft}
+                  onChange={(e) => setTranscriptDraft(e.target.value)}
+                  placeholder="Paste WebVTT, SRT, timestamped transcript ([00:12] Instructor: ...), or lecture text here..."
+                />
+              </label>
 
               <div className="source-drawer-actions">
                 <button
@@ -1388,7 +2428,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                   onClick={() => void handleProcessLecture()}
                   disabled={isProcessing}
                 >
-                  <Sparkles size={14} />
+                  <Play size={14} aria-hidden="true" />
                   <span>Save &amp; Process Lecture</span>
                 </button>
               </div>
@@ -1401,58 +2441,65 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
               <nav className="view-mode-tabs" aria-label="Workspace layout">
                 <button
                   type="button"
+                  aria-pressed={viewMode === "split_notes"}
                   className={`view-tab ${viewMode === "split_notes" ? "is-active" : ""}`}
                   onClick={() => setViewMode("split_notes")}
                 >
-                  <Columns2 size={14} />
+                  <Columns2 size={14} aria-hidden="true" />
                   <span>Ink + Notes</span>
                 </button>
                 <button
                   type="button"
+                  aria-pressed={viewMode === "split_transcript"}
                   className={`view-tab ${viewMode === "split_transcript" ? "is-active" : ""}`}
                   onClick={() => setViewMode("split_transcript")}
                 >
-                  <AudioLines size={14} />
+                  <AudioLines size={14} aria-hidden="true" />
                   <span>Ink + Transcript</span>
                 </button>
                 <button
                   type="button"
+                  aria-pressed={viewMode === "notes"}
                   className={`view-tab ${viewMode === "notes" ? "is-active" : ""}`}
                   onClick={() => setViewMode("notes")}
                 >
-                  <BookOpen size={14} />
+                  <BookOpen size={14} aria-hidden="true" />
                   <span>Semantic Notes</span>
                 </button>
                 <button
                   type="button"
+                  aria-pressed={viewMode === "ink"}
                   className={`view-tab ${viewMode === "ink" ? "is-active" : ""}`}
                   onClick={() => setViewMode("ink")}
                 >
-                  <PenTool size={14} />
+                  <PenTool size={14} aria-hidden="true" />
                   <span>Ink Notebook</span>
                 </button>
                 <button
                   type="button"
+                  aria-pressed={viewMode === "transcript"}
                   className={`view-tab ${viewMode === "transcript" ? "is-active" : ""}`}
                   onClick={() => setViewMode("transcript")}
                 >
-                  <FileText size={14} />
+                  <FileText size={14} aria-hidden="true" />
                   <span>Transcript ({bundle.transcript.length})</span>
                 </button>
                 <button
                   type="button"
+                  aria-pressed={viewMode === "graph"}
                   className={`view-tab ${viewMode === "graph" ? "is-active" : ""}`}
                   onClick={() => setViewMode("graph")}
                 >
-                  <Network size={14} />
+                  <Network size={14} aria-hidden="true" />
                   <span>Concept Graph ({bundle.concepts.length})</span>
                 </button>
                 <button
                   type="button"
+                  aria-pressed={viewMode === "study"}
                   className={`view-tab ${viewMode === "study" ? "is-active" : ""}`}
                   onClick={() => setViewMode("study")}
                 >
-                  <Brain size={14} />
+                  <Brain size={14} aria-hidden="true" />
                   <span>Study &amp; Mastery</span>
                   {dueCount > 0 && <span className="tab-badge">{dueCount}</span>}
                 </button>
@@ -1466,6 +2513,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                       <button
                         key={opt.value}
                         type="button"
+                        aria-pressed={zoomLevel === opt.value}
                         className={`zoom-seg-btn ${zoomLevel === opt.value ? "is-active" : ""}`}
                         onClick={() => setZoomLevel(opt.value)}
                       >
@@ -1477,10 +2525,11 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
 
                 <button
                   type="button"
+                  aria-pressed={queryOpen}
                   className={`btn-query-toggle ${queryOpen ? "is-active" : ""}`}
                   onClick={() => setQueryOpen((v) => !v)}
                 >
-                  <Search size={14} />
+                  <Search size={14} aria-hidden="true" />
                   <span>Ask &amp; Cite</span>
                 </button>
               </div>
@@ -1496,169 +2545,141 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                 onClick={() => setStatusNotice(null)}
                 aria-label="Dismiss notification"
               >
-                <X size={14} />
+                <X size={14} aria-hidden="true" />
               </button>
             </div>
           )}
         </header>
 
         {/* Active Workspace Stage + Optional Grounded Query Drawer */}
-        <div className={`nb-stage-shell ${queryOpen ? "has-query-drawer" : ""}`}>
-          <main className="nb-stage">
+        <div className={`nb-stage-shell ${queryOpen && activeCourse ? "has-query-drawer" : ""}`}>
+          <main id="main-workspace" className="nb-stage">
             {loadingLecture ? (
               <div className="empty-panel-state">
-                <Loader2 size={26} className="spin" />
-                <h3>Loading lecture workspace…</h3>
+                <Loader2 size={26} className="spin" aria-hidden="true" />
+                <h2>Loading lecture workspace...</h2>
               </div>
             ) : !bundle ? (
               <div className="empty-panel-state">
-                <BookOpen size={30} />
-                <h3>Create or select a lecture notebook</h3>
+                <BookOpen size={30} aria-hidden="true" />
+                <h2>
+                  {courses.length === 0
+                    ? "Start your private lecture fieldbook"
+                    : "Create or select a lecture notebook"}
+                </h2>
                 <p>
-                  Choose a course in the left sidebar and click <strong>New Lecture</strong> to
-                  record audio, upload media, or write stylus notes.
+                  {courses.length === 0
+                    ? "Create a course to record live lectures, upload VTT/audio, draw timestamped ink, and generate flashcards, or load a full CS230 sample lecture."
+                    : `Create a lecture inside ${activeCourse?.title ?? "your course"} to write stylus notes, record audio, and generate grounded study materials.`}
                 </p>
+
+                {courses.length === 0 && showEmptyCourseForm && (
+                  <form
+                    className="sidebar-inline-form"
+                    style={{ width: "100%", maxWidth: "420px", textAlign: "left" }}
+                    onSubmit={(e) => void handleCreateCourse(e)}
+                  >
+                    <div className="form-row-2">
+                      <label className="field-label" htmlFor={`${shellId}-empty-code`}>
+                        <span>Course code</span>
+                        <input
+                          id={`${shellId}-empty-code`}
+                          type="text"
+                          placeholder="CS 229"
+                          value={newCourseCode}
+                          onChange={(e) => setNewCourseCode(e.target.value)}
+                        />
+                      </label>
+                      <label className="field-label" htmlFor={`${shellId}-empty-term`}>
+                        <span>Term</span>
+                        <input
+                          id={`${shellId}-empty-term`}
+                          type="text"
+                          placeholder="Fall 2026"
+                          value={newCourseTerm}
+                          onChange={(e) => setNewCourseTerm(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                    <label className="field-label" htmlFor={`${shellId}-empty-title`}>
+                      <span>Course title</span>
+                      <input
+                        id={`${shellId}-empty-title`}
+                        type="text"
+                        required
+                        placeholder="Machine Learning Systems"
+                        value={newCourseTitle}
+                        onChange={(e) => setNewCourseTitle(e.target.value)}
+                      />
+                    </label>
+                    <div className="sidebar-form-actions">
+                      <button type="submit" className="btn-primary btn-xs">
+                        Create Course
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-ghost btn-xs"
+                        onClick={() => setShowEmptyCourseForm(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <div className="empty-state-actions">
+                  {courses.length === 0 ? (
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={() => setShowEmptyCourseForm((v) => !v)}
+                    >
+                      <FolderPlus size={15} aria-hidden="true" />
+                      <span>Create first course</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={() => {
+                        setSidebarOpen(true);
+                        setShowNewLecture(true);
+                      }}
+                    >
+                      <Plus size={15} aria-hidden="true" />
+                      <span>New lecture in {activeCourse?.code || activeCourse?.title}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={loadingSample}
+                    onClick={() => void handleLoadSampleLecture()}
+                  >
+                    <BookOpen size={15} aria-hidden="true" />
+                    <span>
+                      {loadingSample ? "Loading CS230 sample..." : "Load CS230 sample lecture"}
+                    </span>
+                  </button>
+                </div>
               </div>
             ) : viewMode === "split_notes" ? (
               <div className="nb-split-grid">
-                <div className="nb-pane">
-                  <InkNotebook
-                    key={bundle.lecture.id}
-                    lectureId={bundle.lecture.id}
-                    workspaceId={bundle.lecture.workspaceId}
-                    initialPages={bundle.inkPages}
-                    onPagesChange={handleInkPagesChange}
-                    linkContext={{
-                      lectureDurationMs: effectiveDurationMs,
-                      currentTimeMs,
-                      isAudioActive: isPlaying || isRecording || currentTimeMs > 0,
-                      notes: bundle.notes,
-                      transcript: bundle.transcript,
-                      clips: bundle.clips,
-                      onSeekAudioMs: (ms) => seekAudioMs(ms, true),
-                      onOpenNoteBlock: (blockId) => setHighlightedBlockId(blockId),
-                      onOpenTranscriptSegment: (segId) => {
-                        setSelectedSegmentId(segId);
-                        setViewMode("split_transcript");
-                      },
-                      onPlayClip: handlePlayClip,
-                    }}
-                  />
-                </div>
-                <div className="nb-pane">
-                  <SemanticNotesView
-                    lectureId={bundle.lecture.id}
-                    notes={bundle.notes}
-                    clips={bundle.clips}
-                    zoomLevel={zoomLevel}
-                    currentTimeMs={currentTimeMs}
-                    highlightedBlockId={highlightedBlockId}
-                    onCitationClick={handleCitationClick}
-                    onPlayClip={handlePlayClip}
-                    onNotesSaved={handleNotesSaved}
-                    onTriggerProcess={() => void handleProcessLecture()}
-                    isProcessing={isProcessing}
-                  />
-                </div>
+                <div className="nb-pane">{renderInkPane()}</div>
+                <div className="nb-pane">{renderNotesPane()}</div>
               </div>
             ) : viewMode === "split_transcript" ? (
               <div className="nb-split-grid">
-                <div className="nb-pane">
-                  <InkNotebook
-                    key={bundle.lecture.id}
-                    lectureId={bundle.lecture.id}
-                    workspaceId={bundle.lecture.workspaceId}
-                    initialPages={bundle.inkPages}
-                    onPagesChange={handleInkPagesChange}
-                    linkContext={{
-                      lectureDurationMs: effectiveDurationMs,
-                      currentTimeMs,
-                      isAudioActive: isPlaying || isRecording || currentTimeMs > 0,
-                      notes: bundle.notes,
-                      transcript: bundle.transcript,
-                      clips: bundle.clips,
-                      onSeekAudioMs: (ms) => seekAudioMs(ms, true),
-                      onOpenNoteBlock: (blockId) => {
-                        setHighlightedBlockId(blockId);
-                        setViewMode("split_notes");
-                      },
-                      onOpenTranscriptSegment: (segId) => setSelectedSegmentId(segId),
-                      onPlayClip: handlePlayClip,
-                    }}
-                  />
-                </div>
-                <div className="nb-pane">
-                  <TranscriptInspector
-                    lectureId={bundle.lecture.id}
-                    segments={bundle.transcript}
-                    clips={bundle.clips}
-                    currentTimeMs={currentTimeMs}
-                    selectedSegmentId={selectedSegmentId}
-                    onSelectSegment={(seg) => setSelectedSegmentId(seg.id)}
-                    onSeekAudioMs={(ms) => seekAudioMs(ms, true)}
-                    onPlayClip={handlePlayClip}
-                    onClipCreated={handleClipCreated}
-                  />
-                </div>
+                <div className="nb-pane">{renderInkPane()}</div>
+                <div className="nb-pane">{renderTranscriptPane()}</div>
               </div>
             ) : viewMode === "notes" ? (
-              <div className="nb-single-pane">
-                <SemanticNotesView
-                  lectureId={bundle.lecture.id}
-                  notes={bundle.notes}
-                  clips={bundle.clips}
-                  zoomLevel={zoomLevel}
-                  currentTimeMs={currentTimeMs}
-                  highlightedBlockId={highlightedBlockId}
-                  onCitationClick={handleCitationClick}
-                  onPlayClip={handlePlayClip}
-                  onNotesSaved={handleNotesSaved}
-                  onTriggerProcess={() => void handleProcessLecture()}
-                  isProcessing={isProcessing}
-                />
-              </div>
+              <div className="nb-single-pane">{renderNotesPane()}</div>
             ) : viewMode === "ink" ? (
-              <div className="nb-single-pane">
-                <InkNotebook
-                  key={bundle.lecture.id}
-                  lectureId={bundle.lecture.id}
-                  workspaceId={bundle.lecture.workspaceId}
-                  initialPages={bundle.inkPages}
-                  onPagesChange={handleInkPagesChange}
-                  linkContext={{
-                    lectureDurationMs: effectiveDurationMs,
-                    currentTimeMs,
-                    isAudioActive: isPlaying || isRecording || currentTimeMs > 0,
-                    notes: bundle.notes,
-                    transcript: bundle.transcript,
-                    clips: bundle.clips,
-                    onSeekAudioMs: (ms) => seekAudioMs(ms, true),
-                    onOpenNoteBlock: (blockId) => {
-                      setHighlightedBlockId(blockId);
-                      setViewMode("split_notes");
-                    },
-                    onOpenTranscriptSegment: (segId) => {
-                      setSelectedSegmentId(segId);
-                      setViewMode("split_transcript");
-                    },
-                    onPlayClip: handlePlayClip,
-                  }}
-                />
-              </div>
+              <div className="nb-single-pane">{renderInkPane()}</div>
             ) : viewMode === "transcript" ? (
-              <div className="nb-single-pane">
-                <TranscriptInspector
-                  lectureId={bundle.lecture.id}
-                  segments={bundle.transcript}
-                  clips={bundle.clips}
-                  currentTimeMs={currentTimeMs}
-                  selectedSegmentId={selectedSegmentId}
-                  onSelectSegment={(seg) => setSelectedSegmentId(seg.id)}
-                  onSeekAudioMs={(ms) => seekAudioMs(ms, true)}
-                  onPlayClip={handlePlayClip}
-                  onClipCreated={handleClipCreated}
-                />
-              </div>
+              <div className="nb-single-pane">{renderTranscriptPane()}</div>
             ) : viewMode === "graph" ? (
               <div className="nb-single-pane">
                 <ConceptGraphView
@@ -1677,6 +2698,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                   exercises={bundle.notes?.exercises ?? []}
                   mastery={bundle.mastery}
                   onMasteryUpdated={handleMasteryUpdated}
+                  onFlashcardsChange={handleFlashcardsChange}
                   onCitationClick={handleCitationClick}
                 />
               </div>

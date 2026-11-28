@@ -1,19 +1,19 @@
 # Note KB
 
-Note KB is an evidence-grounded lecture and handwritten-note workspace. It connects stylus handwriting, speaker-attributed audio, three-layer transcripts, semantic notes, course prerequisite graphs, grounded search, and private spaced-repetition mastery in a single persistent notebook.
+Note KB is an evidence-grounded lecture and handwritten-note workspace. It connects stylus handwriting, speaker-attributed audio, live browser speech dictation, three-layer transcripts, semantic notes, course prerequisite graphs, grounded search, and private spaced-repetition mastery in a persistent workspace.
 
 ## Core capabilities
 
-- **Synchronized Stylus + Audio Capture**: Write on multi-page Cornell, ruled, dot-grid, or blank sheets with pressure-sensitive smooth ink while recording live microphone audio (`MediaRecorder`) or playing back lecture audio. Strokes drawn during active audio are automatically timestamped and clickable for instant audio seek.
+- **Instant Private Workspace + Optional Account Sync**: Every browser receives an isolated workspace via an HTTP-only HMAC-signed session cookie (`nkb_session`) backed by Neon Postgres and Vercel Blob in production (or atomic JSON + local media storage during local development). Optional email/password sign-up and sign-in claim guest work and sync across devices, and a one-click `Load CS230 sample` action lets visitors explore a complete annotated lecture at any time.
+- **Synchronized Stylus + Audio + Live Dictation**: Write on multi-page Cornell, ruled, dot-grid, or blank sheets with pressure-sensitive smooth ink while recording microphone audio (`MediaRecorder`), capturing live `SpeechRecognition` transcript turns where supported, or playing back lecture audio. Strokes drawn during active audio are automatically timestamped and clickable for instant audio seek.
 - **Strict Epistemic Separation**:
   - **Raw Evidence**: Immutable verbatim ASR turns with acoustic confidence scores.
-  - **Corrected**: Ledgered terminology and punctuation fixes (`transcript_revisions`) with inline diff inspection.
+  - **Corrected**: Ledgered terminology, speaker, and punctuation edits (`transcript_revisions`) with inline diff inspection and inline turn editing.
   - **Professor-Focused**: Collapses off-topic side talk while keeping instructional context inspectable.
-  - **Obscured Audio Reconstructions**: Flagged explicitly as `SEMANTIC_RECONSTRUCTION` or `UNRECOVERABLE`—never merged into verbatim speech or rendered as quotes.
-- **Semantic Zoom & Structured Notes**: Switch between `Summary`, `Standard`, and `Deep Evidence` views across definitions, KaTeX equations, concept flow diagrams, caveats, instructor exam cues, and student-authored blocks, with Markdown and HTML export.
-- **Course Knowledge Graph vs. Private Mastery**: Topological course concept graphs remain objective and course-scoped, while student recall ratings (`Again` / `Hard` / `Good` / `Easy`) update a private mastery and prerequisite-gap schedule.
-- **Grounded Search & Citations**: Seven retrieval modes (`explain`, `evidence`, `find_moment`, `reconstruction`, `compare`, `synthesis`, `study_coach`) backed by stemmed BM25 + timestamp + concept-graph retrieval with clickable audio citations.
-- **Local-First + Cloud-Ready Persistence**: Works out of the box with zero external API keys using an atomic file-backed workspace store (`.data/workspace.json` + `.data/media/`) and local FFmpeg media inspection/slicing, while supporting Supabase Postgres/pgvector (`vector(1024)`), Storage, and the Python worker pipeline (`Soniox`, `OpenAI`, `Gemini`, `Voyage`).
+  - **Obscured Audio Reconstructions**: Flagged explicitly as `SEMANTIC_RECONSTRUCTION` or `UNRECOVERABLE`, never merged into verbatim speech or rendered as quotes.
+- **Semantic Zoom & Editable Structured Notes**: Switch between `Summary`, `Standard`, and `Deep Evidence` views across definitions, KaTeX equations, concept flow diagrams, caveats, instructor exam cues, and inline editable/deletable blocks, with Markdown, HTML, and Print/PDF export.
+- **Course Knowledge Graph vs. Private Mastery**: Topological course concept graphs remain objective and course-scoped, while student recall ratings (`Again` / `Hard` / `Good` / `Easy`) and custom flashcards update a private mastery and prerequisite-gap schedule.
+- **Grounded Search & Citations**: Seven retrieval modes (`explain`, `evidence`, `find_moment`, `reconstruction`, `compare`, `synthesis`, `study_coach`) backed by stemmed BM25 + timestamp + concept-graph retrieval with optional Vercel AI SDK synthesis and clickable audio citations.
 
 ## Run the web workspace
 
@@ -25,7 +25,7 @@ corepack pnpm install
 corepack pnpm dev
 ```
 
-Open `http://localhost:3000`. No `.env` file or API keys are required for persistent local mode. To connect Supabase Cloud or external model providers (`OPENAI_API_KEY`, `SONIOX_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `VOYAGE_API_KEY`), copy `.env.example` to `.env.local`.
+Open `http://localhost:3000`. No `.env` file or API keys are required for local development. For cloud production deployment, configure `DATABASE_URL` (Neon Postgres), `BLOB_READ_WRITE_TOKEN` (Vercel Blob), `NOTE_KB_SESSION_SECRET`, and optional ASR/LLM credentials (`OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `AI_GATEWAY_API_KEY` or `VERCEL_OIDC_TOKEN`).
 
 ## Run checks
 
@@ -49,6 +49,7 @@ uv run --directory services/worker pytest
 
 ## Documentation
 
+- [Design system specification](DESIGN.md)
 - [Architecture](docs/architecture.md)
 - [External accounts and credentials setup](docs/setup.md)
 - [Temporal Cloud setup](docs/temporal-setup.md)
@@ -57,4 +58,4 @@ uv run --directory services/worker pytest
 
 ## Safety boundary
 
-`SEMANTIC_RECONSTRUCTION` is never rendered as a quote or silently merged into the evidence transcript. No synthetic replacement audio is generated.
+`SEMANTIC_RECONSTRUCTION` is never rendered as a quote or silently merged into the evidence transcript. No synthetic replacement audio or placeholder speech segments are ever fabricated.
