@@ -10,6 +10,7 @@ import {
 const updateLectureSchema = z.object({
   title: z.string().min(1).max(240).optional(),
   rawTranscriptInput: z.string().max(250_000).optional(),
+  durationMs: z.number().int().positive().max(86_400_000).optional(),
 });
 
 export async function GET(

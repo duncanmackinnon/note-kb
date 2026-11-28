@@ -12,11 +12,14 @@
     "supabase:verify": "node scripts/verify-supabase.mjs"
   },
   "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
     "@note-kb/contracts": "workspace:*",
     "@note-kb/note-schema": "workspace:*",
     "@note-kb/workflow": "workspace:*",
     "@supabase/ssr": "^0.12.0",
     "@supabase/supabase-js": "^2.108.2",
+    "@vercel/blob": "^2.9.0",
+    "ai": "^7.0.183",
     "katex": "^0.17.0",
     "lucide-react": "^1.21.0",
     "next": "^16.2.9",

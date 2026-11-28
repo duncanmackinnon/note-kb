@@ -11,6 +11,7 @@ import type {
 } from "@note-kb/contracts";
 import { formatTimestamp } from "@note-kb/note-schema";
 
+import { synthesizeGroundedAnswerWithAi } from "./ai-pipeline";
 import type { WorkspaceStoreData } from "./store/seed-data";
 
 const QUERY_STOPWORDS = new Set([
@@ -58,7 +59,7 @@ function noteBlockText(block: NoteBlock): string {
     case "definition":
       return `${block.term}: ${block.definition}`;
     case "equation":
-      return `Equation ${block.latex} — ${block.explanation}`;
+      return `Equation ${block.latex}: ${block.explanation}`;
     case "example":
       return `${block.title}: ${block.body} ${block.steps.join(" ")}`;
     case "warning":
@@ -267,7 +268,7 @@ export async function composeGroundedQueryResponse(
       answer: `[${recon.kind} · ${Math.round(recon.confidence * 100)}% confidence · ${lecture.title} @ ${formatTimestamp(recon.startMs)}]\n\nRaw ASR evidence: "${seg.evidenceText}"\n\nInferred meaning (${recon.interpretationLevel}): ${recon.bestInterpretation ?? "Insufficient acoustic or contextual support to reconstruct."}${altText}`,
       confidence: recon.confidence,
       limitations: [
-        "This interval is an explicit semantic reconstruction derived from surrounding lecture context and visual materials—not a verbatim quote of spoken audio.",
+        "This interval is an explicit semantic reconstruction derived from surrounding lecture context and visual materials, not a verbatim quote of spoken audio.",
       ],
       citations: recon.evidence.length > 0 ? recon.evidence : seg.evidence,
       relatedConceptIds: courseConcepts
@@ -357,7 +358,7 @@ export async function composeGroundedQueryResponse(
       answer: `No direct evidence in ${activeLectures.length === 1 ? `"${activeLectures[0]!.title}"` : "this course"} matched "${request.question}". Try searching for topics covered in the indexed transcript${fallbackTopics.length > 0 ? ` (${fallbackTopics.join(", ")})` : ""}.`,
       confidence: 0.2,
       limitations: [
-        "No transcript segment, note block, or concept exceeded the lexical relevance threshold—refusing to guess from ungrounded prior knowledge.",
+        "No transcript segment, note block, or concept exceeded the lexical relevance threshold; refusing to guess from ungrounded prior knowledge.",
       ],
       citations: [],
       relatedConceptIds: [],
@@ -436,7 +437,6 @@ export async function composeGroundedQueryResponse(
         ? `Direct transcript evidence:\n\n${quoteLines.join("\n\n")}`
         : topBlocks.map((b) => noteBlockText(b.block)).join("\n\n");
   } else {
-    // explain / compare / synthesis
     const parts: string[] = [];
     if (topBlocks.length > 0) {
       parts.push(
@@ -457,7 +457,24 @@ export async function composeGroundedQueryResponse(
         `Concept contrast: "${matchedConcepts[0]!.concept.label}" (${matchedConcepts[0]!.concept.description}) vs. "${matchedConcepts[1]!.concept.label}" (${matchedConcepts[1]!.concept.description}).`,
       );
     }
-    answer = parts.join("\n\n");
+    const evidenceLines = [
+      ...topSegments.map(
+        ({ segment, lectureTitle }) =>
+          `[Transcript ${lectureTitle} @ ${formatTimestamp(segment.startMs)}, ${segment.speakerLabel}${segment.reconstruction ? " (SEMANTIC_RECONSTRUCTION)" : ""}]: ${segment.correctedText}`,
+      ),
+      ...topBlocks.map(
+        ({ block, lectureTitle }) => `[Note in ${lectureTitle}]: ${noteBlockText(block)}`,
+      ),
+      ...matchedConcepts.map(
+        ({ concept }) => `[Concept ${concept.label}]: ${concept.description}`,
+      ),
+    ];
+    const aiAnswer = await synthesizeGroundedAnswerWithAi({
+      question: request.question,
+      mode: request.mode,
+      evidenceLines,
+    });
+    answer = aiAnswer ?? parts.join("\n\n");
   }
 
   const avgConfidence =

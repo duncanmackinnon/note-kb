@@ -6,7 +6,7 @@ import type {
   EvidenceReference,
   MasteryState,
 } from "@note-kb/contracts";
-import { AlertCircle, Eye, EyeOff, Network, Volume2 } from "lucide-react";
+import { AlertCircle, ArrowRight, Eye, EyeOff, Network, Volume2 } from "lucide-react";
 import { useMemo, useState } from "react";
 
 type ConceptGraphViewProps = {
@@ -134,8 +134,8 @@ export function ConceptGraphView({
   if (concepts.length === 0) {
     return (
       <div className="empty-panel-state">
-        <Network size={28} />
-        <h3>Course concept graph is empty</h3>
+        <Network size={28} aria-hidden="true" />
+        <h2>Course concept graph is empty</h2>
         <p>Process a lecture in this course to extract concepts and prerequisite relationships.</p>
       </div>
     );
@@ -164,8 +164,14 @@ export function ConceptGraphView({
             className="btn-secondary btn-xs"
             onClick={() => setShowMasteryOverlay((v) => !v)}
           >
-            {showMasteryOverlay ? <EyeOff size={13} /> : <Eye size={13} />}
-            {showMasteryOverlay ? "Hide private mastery overlay" : "Show private mastery overlay"}
+            {showMasteryOverlay ? (
+              <EyeOff size={13} aria-hidden="true" />
+            ) : (
+              <Eye size={13} aria-hidden="true" />
+            )}
+            <span>
+              {showMasteryOverlay ? "Hide private mastery overlay" : "Show private mastery overlay"}
+            </span>
           </button>
         </header>
 
@@ -174,7 +180,7 @@ export function ConceptGraphView({
             width={layout.width}
             height={layout.height}
             viewBox={`0 0 ${layout.width} ${layout.height}`}
-            role="img"
+            role="region"
             aria-label="Course prerequisite and concept graph"
           >
             <defs>
@@ -187,7 +193,7 @@ export function ConceptGraphView({
                 markerHeight="6"
                 orient="auto-start-reverse"
               >
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--ink-muted)" />
               </marker>
             </defs>
 
@@ -209,8 +215,7 @@ export function ConceptGraphView({
                 <g key={edge.id}>
                   <path
                     d={`M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`}
-                    fill="none"
-                    stroke={isRelated ? "#2563eb" : "#94a3b8"}
+                    className={`graph-edge-path ${isRelated ? "is-related" : ""}`}
                     strokeWidth={isRelated ? 2.2 : 1.4}
                     markerEnd="url(#graph-arrow)"
                   />
@@ -229,24 +234,18 @@ export function ConceptGraphView({
             {layout.nodes.map(({ concept, x, y }) => {
               const state = masteryById.get(concept.id);
               const score = state?.mastery ?? concept.mastery ?? 0.5;
+              const pct = Math.round(score * 100);
               const isSelected = selectedNode?.concept.id === concept.id;
 
-              let strokeColor = "#cbd5e1";
-              let fillColor = "#ffffff";
-              if (showMasteryOverlay) {
-                if (score >= 0.75) {
-                  strokeColor = "#16a34a";
-                  fillColor = "#f0fdf4";
-                } else if (score >= 0.55) {
-                  strokeColor = "#d97706";
-                  fillColor = "#fffbeb";
+              let baseRectClass = "graph-node-rect-default";
+              if (showMasteryOverlay && (state || concept.mastery !== undefined)) {
+                if (pct >= 80) {
+                  baseRectClass = "graph-node-rect-high";
+                } else if (pct >= 60) {
+                  baseRectClass = "graph-node-rect-mid";
                 } else {
-                  strokeColor = "#dc2626";
-                  fillColor = "#fef2f2";
+                  baseRectClass = "graph-node-rect-low";
                 }
-              }
-              if (isSelected) {
-                strokeColor = "#1d4ed8";
               }
 
               return (
@@ -254,14 +253,23 @@ export function ConceptGraphView({
                   key={concept.id}
                   transform={`translate(${x}, ${y})`}
                   className="graph-node-group"
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={isSelected}
+                  aria-label={`${concept.label}, ${concept.kind.replace(/_/g, " ")}`}
                   onClick={() => setSelectedId(concept.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSelectedId(concept.id);
+                    }
+                  }}
                 >
                   <rect
                     width={NODE_W}
                     height={NODE_H}
                     rx={8}
-                    fill={fillColor}
-                    stroke={strokeColor}
+                    className={`${baseRectClass} ${isSelected ? "graph-node-rect-selected" : ""}`}
                     strokeWidth={isSelected ? 2.4 : 1.5}
                   />
                   <text x={12} y={24} className="graph-node-kind">
@@ -269,12 +277,12 @@ export function ConceptGraphView({
                   </text>
                   <text x={12} y={44} className="graph-node-title">
                     {concept.label.length > 23
-                      ? `${concept.label.slice(0, 22)}…`
+                      ? `${concept.label.slice(0, 22)}...`
                       : concept.label}
                   </text>
                   {showMasteryOverlay && (
                     <text x={NODE_W - 12} y={24} textAnchor="end" className="graph-node-score">
-                      {Math.round(score * 100)}%
+                      {pct}%
                     </text>
                   )}
                 </g>
@@ -287,7 +295,7 @@ export function ConceptGraphView({
       {selectedNode && (
         <aside className="graph-inspector">
           <span className="block-kicker">{selectedNode.concept.kind.replace(/_/g, " ")}</span>
-          <h3>{selectedNode.concept.label}</h3>
+          <h2>{selectedNode.concept.label}</h2>
           <p>{selectedNode.concept.description}</p>
 
           {showMasteryOverlay && selectedMastery && (
@@ -304,7 +312,7 @@ export function ConceptGraphView({
               </div>
               {selectedMastery.prerequisiteGapIds.length > 0 && (
                 <p className="prereq-gap-alert">
-                  <AlertCircle size={13} />
+                  <AlertCircle size={13} aria-hidden="true" />
                   <span>
                     Prerequisite gap:{" "}
                     {selectedMastery.prerequisiteGapIds
@@ -328,7 +336,7 @@ export function ConceptGraphView({
 
           {incomingEdges.length > 0 && (
             <div className="inspector-section">
-              <h4>Incoming relations</h4>
+              <h3>Incoming relations</h3>
               <ul>
                 {incomingEdges.map((edge) => {
                   const src = nodeById.get(edge.sourceConceptId)?.concept;
@@ -351,13 +359,14 @@ export function ConceptGraphView({
 
           {outgoingEdges.length > 0 && (
             <div className="inspector-section">
-              <h4>Unlocks / Outgoing</h4>
+              <h3>Unlocks and Outgoing</h3>
               <ul>
                 {outgoingEdges.map((edge) => {
                   const dst = nodeById.get(edge.targetConceptId)?.concept;
                   return (
                     <li key={edge.id}>
-                      <small>{edge.kind.replace(/_/g, " ").toLowerCase()} → </small>
+                      <small>{edge.kind.replace(/_/g, " ").toLowerCase()}</small>{" "}
+                      <ArrowRight size={12} aria-hidden="true" style={{ verticalAlign: "middle" }} />{" "}
                       <button
                         type="button"
                         className="link-inline"
@@ -374,7 +383,7 @@ export function ConceptGraphView({
 
           {selectedNode.concept.evidence.length > 0 && (
             <div className="inspector-section">
-              <h4>Source moments</h4>
+              <h3>Source moments</h3>
               <div className="inspector-citations">
                 {selectedNode.concept.evidence.map((cite) => (
                   <button
@@ -383,7 +392,7 @@ export function ConceptGraphView({
                     className="citation-chip"
                     onClick={() => onCitationClick(cite)}
                   >
-                    <Volume2 size={12} />
+                    <Volume2 size={12} aria-hidden="true" />
                     <span>{cite.label}</span>
                   </button>
                 ))}
