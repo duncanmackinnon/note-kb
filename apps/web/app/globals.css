@@ -2904,28 +2904,54 @@ pre,
     gap: 8px;
   }
 
+  .nb-title-group {
+    flex-wrap: wrap;
+    flex: 1 1 100%;
+  }
+
+  .title-display-inline {
+    flex: 1 1 120px;
+    min-width: 0;
+  }
+
   .nb-capture-actions {
     width: 100%;
   }
 
   .nb-capture-actions .btn-primary,
   .nb-capture-actions .btn-secondary,
+  .nb-capture-actions .btn-ghost,
   .nb-capture-actions .btn-record {
     min-height: 44px;
     flex: 1 1 auto;
   }
 
+  .btn-primary,
+  .btn-secondary,
+  .btn-ghost,
+  .btn-record,
+  .btn-xs,
+  .btn-danger-xs,
+  .mobile-rail-trigger,
+  .text-action-btn,
   .view-tab,
   .btn-query-toggle,
   .zoom-seg-btn,
   .audio-play-btn,
   .icon-btn,
+  .icon-btn-subtle,
+  .ink-icon-btn,
+  .ink-tool-btn,
+  .ink-page-tab,
+  .ink-page-add,
   .playback-rate-group .rate-btn,
   .rating-row .rate-btn {
     min-height: 44px;
   }
 
-  .icon-btn {
+  .icon-btn,
+  .icon-btn-subtle,
+  .ink-icon-btn {
     min-width: 44px;
   }
 
