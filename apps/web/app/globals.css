@@ -1286,6 +1286,16 @@ pre,
   border-color: var(--btn-primary-bg);
 }
 
+/* Keep the active state readable while the pointer is still over the button. */
+.btn-query-toggle.is-active:hover:not(:disabled) {
+  background: var(--btn-primary-hover);
+  color: var(--btn-primary-ink);
+}
+
+.audio-gap-badge span {
+  white-space: normal;
+}
+
 .status-banner {
   display: flex;
   align-items: center;
