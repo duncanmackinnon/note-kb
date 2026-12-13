@@ -1,5 +1,11 @@
 # Note KB
 
+A lecture notebook for students: record or upload a lecture, take notes or write with a stylus, and every note, transcript line and pen stroke stays linked to the moment in the audio. Ask & Cite answers questions with clickable citations from the lecture and won't guess when the lecture doesn't say.
+
+**Live demo:** [note-kb.vercel.app](https://note-kb.vercel.app/). Press **Load sample lecture** to explore a full example without an account.
+
+![Note KB showing a lecture with stylus notes and evidence-grounded notes side by side](docs/images/workspace.png)
+
 Note KB is an evidence-grounded lecture and handwritten-note workspace. It connects stylus handwriting, speaker-attributed audio, live browser speech dictation, three-layer transcripts, semantic notes, course prerequisite graphs, grounded search, and private spaced-repetition mastery in a persistent workspace.
 
 ## Core capabilities
