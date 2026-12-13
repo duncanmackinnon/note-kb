@@ -285,6 +285,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
   const [audioDurationMs, setAudioDurationMs] = useState<number>(0);
+  const [audioGapNotice, setAudioGapNotice] = useState<string | null>(null);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [activeClip, setActiveClip] = useState<AudioClipManifest | null>(null);
 
@@ -357,13 +358,12 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
   }, [bundle, courses.length, initialData.dueStudyCount, nowMs]);
 
   const effectiveDurationMs = useMemo(() => {
-    if (audioDurationMs > 0) return audioDurationMs;
-    if (bundle?.lecture.durationMs && bundle.lecture.durationMs > 0) {
-      return bundle.lecture.durationMs;
-    }
+    // The transcript can run longer than the attached audio (the sample lecture ships an
+    // opening excerpt), so the timeline spans whichever is longest.
     const maxSeg =
       bundle?.transcript.reduce((max, s) => Math.max(max, s.endMs), 0) ?? 0;
-    return maxSeg > 0 ? maxSeg : 60_000;
+    const longest = Math.max(audioDurationMs, bundle?.lecture.durationMs ?? 0, maxSeg);
+    return longest > 0 ? longest : 60_000;
   }, [audioDurationMs, bundle]);
 
   const timelineMarkers = useMemo(() => {
@@ -460,6 +460,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
       setIsPlaying(false);
       setCurrentTimeMs(0);
       setAudioDurationMs(0);
+      setAudioGapNotice(null);
       setHighlightedBlockId(null);
       setSelectedSegmentId(null);
       setActiveLectureId(lectureId);
@@ -517,6 +518,14 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
       setCurrentTimeMs(clamped);
 
       const audioEl = audioRef.current;
+      if (audioEl && bundle?.lecture.audioUrl && audioDurationMs > 0 && clamped > audioDurationMs) {
+        audioEl.pause();
+        setAudioGapNotice(
+          `Audio ends at ${formatTimestamp(audioDurationMs)}. Showing the transcript at ${formatTimestamp(clamped)}.`,
+        );
+        return;
+      }
+      setAudioGapNotice(null);
       if (audioEl && bundle?.lecture.audioUrl) {
         audioEl.currentTime = clamped / 1000;
         if (autoPlay) {
@@ -543,7 +552,7 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
         };
       }
     },
-    [bundle, playbackRate, stopClipPlayback],
+    [audioDurationMs, bundle, playbackRate, stopClipPlayback],
   );
 
   const handlePlayClip = useCallback(
@@ -1477,7 +1486,14 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
         }}
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
-        onEnded={() => setIsPlaying(false)}
+        onEnded={() => {
+          setIsPlaying(false);
+          if (audioDurationMs > 0 && effectiveDurationMs > audioDurationMs + 1000) {
+            setAudioGapNotice(
+              `Audio ends at ${formatTimestamp(audioDurationMs)}. The transcript continues to ${formatTimestamp(effectiveDurationMs)}.`,
+            );
+          }
+        }}
       />
       <audio
         ref={clipAudioRef}
@@ -2331,6 +2347,20 @@ export function WorkspaceShell({ initialData }: WorkspaceShellProps) {
                   ))}
                 </div>
               </div>
+
+              {audioGapNotice && !activeClip && (
+                <div className="active-clip-badge audio-gap-badge" role="status">
+                  <Volume2 size={13} aria-hidden="true" />
+                  <span>{audioGapNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAudioGapNotice(null)}
+                    aria-label="Dismiss audio notice"
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
 
               {activeClip && (
                 <div className="active-clip-badge">
