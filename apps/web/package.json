@@ -16,22 +16,22 @@
     "@note-kb/contracts": "workspace:*",
     "@note-kb/note-schema": "workspace:*",
     "@note-kb/workflow": "workspace:*",
-    "@vercel/blob": "^2.9.0",
-    "ai": "^7.0.183",
-    "katex": "^0.17.0",
-    "lucide-react": "^1.21.0",
-    "next": "^16.2.9",
-    "react": "^19.2.7",
-    "react-dom": "^19.2.7",
-    "zod": "^4.4.3"
+    "@vercel/blob": "^3.0.1",
+    "ai": "^7.1.18",
+    "katex": "^0.19.1",
+    "lucide-react": "^1.95.0",
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^24.10.0",
-    "@types/react": "^19.2.17",
-    "@types/react-dom": "^19.2.3",
-    "eslint": "^9.39.2",
-    "eslint-config-next": "^16.2.9",
-    "typescript": "^6.0.3",
-    "vitest": "^3.2.4"
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "eslint": "^10.17.0",
+    "eslint-config-next": "^16.5.3",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }
